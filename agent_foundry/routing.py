@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass
 
+from .roles import UNBOUND, pair
 from .runtime import StopRun
 
 MODES = ("auto", "solo", "parallel", "review", "images")
@@ -77,7 +78,8 @@ class Route:
     def public(self):
         return {
             **asdict(self),
-            "uses_external_provider": "agy" in self.workers,
+            "uses_external_provider": len(self.workers) > 1,
+            "primary_configured": self.workers[0] != UNBOUND[0],
             "uses_quota_to_route": False,
             "executed": False,
         }
@@ -91,6 +93,8 @@ def decide(
     count: int | None = None,
     items: list[str] | None = None,
 ) -> tuple[Route, str]:
+    both = pair(config)
+    single = both[:1]
     request = request.strip()
     tag = TAG.match(request)
     if tag and tag[1].casefold() in TAGS:
@@ -130,6 +134,20 @@ def decide(
     if type(size) is not int or size < 1 or size > config["max_images"]:
         raise StopRun(f"Image count must be within 1..{config['max_images']}")
     protected = bool(NEGATIVE.search(request) or (items and any(NEGATIVE.search(x) for x in items)))
+    explicit_text = "\n".join([request, *(items or [])])
+    for name, alias in (("codex", r"codex|코덱스"), ("agy", r"agy|antigravity|안티그래비티")):
+        only = re.search(
+            rf"(?:\b(?:{alias})\s*(?:only\b|만|단독)|\bonly\s+(?:{alias})\b)", explicit_text, re.IGNORECASE
+        )
+        excluded = re.search(
+            rf"(?:(?:do not|don['’]t|never|without|no)\s+(?:use\s+)?(?:{alias})\b|(?:{alias}).{{0,8}}(?:쓰지\s*마|사용\s*금지|말고|제외))",
+            explicit_text,
+            re.IGNORECASE,
+        )
+        if only or excluded:
+            protected = True
+            if both != UNBOUND and ((only and name != single[0]) or (excluded and name == single[0])):
+                raise StopRun("The named tool restriction conflicts with the configured primary")
     if protected and mode not in ("solo", "auto"):
         raise StopRun("Direct-only language conflicts with another provider")
     if count is not None and mode in ("review", "parallel"):
@@ -137,32 +155,32 @@ def decide(
     if mode == "images" and size < 2:
         raise StopRun("The two-provider image route needs at least two images")
     if (mode == "solo" or protected) and DEPENDENT.search(request) and count is None:
-        return Route("solo", "shared_state_or_order", ("codex",), forced=True), request
+        return Route("solo", "shared_state_or_order", single, forced=True), request
     if mode == "solo" or protected:
-        return Route("solo", "explicit_single_provider", ("codex",), size, True, image), request
+        return Route("solo", "explicit_single_provider", single, size, True, image), request
     if mode == "images":
-        return Route(mode, "explicit_image_split", ("codex", "agy"), size, True, True), request
+        return Route(mode, "explicit_image_split", both, size, True, True), request
     if mode in ("review", "parallel"):
-        return Route(mode, "explicit_" + mode, ("codex", "agy"), 1, True), request
+        return Route(mode, "explicit_" + mode, both, 1, True), request
     if count is None and META.search(request):
-        return Route("solo", "question_about_work", ("codex",)), request
+        return Route("solo", "question_about_work", single), request
     if REVIEW.search(request) and count is None:
-        return Route("review", "independent_review", ("codex", "agy")), request
+        return Route("review", "independent_review", both), request
     if DEPENDENT.search(request):
         if count is not None and count > 1:
             raise StopRun(
                 "Independent image jobs cannot share continuity. Use one solo prompt or explicitly select an image route"
             )
-        return Route("solo", "shared_state_or_order", ("codex",)), request
+        return Route("solo", "shared_state_or_order", single), request
     if (
         image
         and size > 1
         and (size >= config["image_threshold"] or BOTH.search(request) or PARALLEL.search(request))
     ):
-        return Route("images", "independent_images", ("codex", "agy"), size, image_batch=True), request
+        return Route("images", "independent_images", both, size, image_batch=True), request
     if not image and PARALLEL.search(request):
-        return Route("parallel", "independent_readers", ("codex", "agy")), request
-    return Route("solo", "default", ("codex",), size, image_batch=image), request
+        return Route("parallel", "independent_readers", both), request
+    return Route("solo", "default", single, size, image_batch=image), request
 
 
 def image_jobs(route: Route, request: str, items: list[str] | None) -> list[dict]:

@@ -20,10 +20,14 @@ class Isolated(unittest.TestCase):
         f.setUp()
         self.addCleanup(f.doCleanups)
         f.git("switch", "--quiet", "main")
-        self.config = load_settings()
+        self.config = dict(load_settings(primary="codex"), reviewer="carbon")
         self.values = {"default.txt": "3", "cap.txt": "3"}
         self.plan, _ = plan_from_intent(
-            "Change independent settings", f.repo, use_llm=False, owned_hints=list(self.values)
+            "Change independent settings",
+            f.repo,
+            use_llm=False,
+            owned_hints=list(self.values),
+            config=self.config,
         )
         f.write(f.policy, json.dumps(f.rules))
         self.options = {
@@ -69,6 +73,14 @@ class Isolated(unittest.TestCase):
             "outside_workspace_writes": [],
             "workspace_residue": False,
         }
+        agy = detail["backend"] == "agy"
+        self.assertEqual(agy, (self.config["primary"] == "agy") == (mode == "write"))
+        detail["model_family"] = "google" if agy else "openai"
+        if "--model" in cmd:
+            detail["requested_model"] = cmd[cmd.index("--model") + 1]
+            detail["observed_model"] = detail["requested_model"]
+        if agy:
+            self.assertEqual(detail["requested_model"], "carbon-high")
         self.barrier.wait()
         if mode == "write":
             rel = cmd[cmd.index("--owned-path") + 1]
@@ -85,16 +97,15 @@ class Isolated(unittest.TestCase):
                     detail["result_excerpt"] = "ESCALATE: need a decision"
                 elif self.mistake == "policy":
                     f.write(f.policy, json.dumps(f.rules) + "\n")
-            detail.update(model_family="openai", applied_files=[rel], applied_to_workspace=True)
+            detail.update(applied_files=[rel], applied_to_workspace=True)
         else:
-            self.assertEqual(cmd[cmd.index("--model") + 1], "carbon-high")
+            if self.mistake == "model":
+                detail["observed_model"] = "unapproved-version"
             report = Path(cmd[cmd.index("--critic-of") + 1]) / "report.json"
             rel = json.loads(report.read_text(encoding="utf8"))["applied_files"][0]
             self.assertIn(str(repo / rel), cmd)
             self.reviewed.append({k: (repo / k).read_text() for k in self.values})
             detail.update(
-                model_family="google",
-                requested_model="carbon-high",
                 critic_of=[{"report": str(report.resolve())}],
                 structured_output={"verdict": "pass", "checked_files": [rel], "findings": []},
                 observed_files=[rel],
@@ -115,6 +126,36 @@ class Isolated(unittest.TestCase):
         self.assertFalse(result["merged"])
         self.assertEqual(json.loads((f.log / "receipt.json").read_text(encoding="utf-8")), result)
         return result
+
+    def reverse_roles(self):
+        self.config = load_settings(primary="agy")
+        self.config["agy"]["model"] = "carbon-high"
+        self.config["reviewer"] = "gpt-test"
+        self.plan, _ = plan_from_intent(
+            "Change independent settings",
+            self.fixture.repo,
+            use_llm=False,
+            owned_hints=list(self.values),
+            config=self.config,
+        )
+
+    def test_reverse_roles(self):
+        self.reverse_roles()
+        self.assertEqual(
+            {(a["mode"], a["backend"], a["model"]) for a in self.plan["agents"]},
+            {("write", "agy", "carbon-high"), ("read-only", "codex-exec", "gpt-test")},
+        )
+        receipt = self.execute()
+        self.assertEqual(receipt["status"], "CHECKED", receipt)
+        self.assertEqual(self.reviewed, [self.values, self.values])
+
+    def test_unapproved_model_for_reversed_critic(self):
+        self.reverse_roles()
+        self.mistake = "model"
+        receipt = self.execute()
+        self.assertEqual(receipt["status"], "ESCALATE", receipt)
+        self.assertIn("observed model", receipt["reason"])
+        self.assertFalse((self.fixture.log / "changes.patch").exists())
 
     def test_final_tree(self):
         receipt = self.execute()

@@ -13,7 +13,7 @@ from agent_foundry.assembler_bridge import compile_assembly_plan, paths_overlap
 from agent_foundry.blueprint import normalize_blueprint
 from agent_foundry.cli import _resolve_plan_input, build_parser
 from agent_foundry.doctor_gate import check_plan_ready
-from agent_foundry.planner import DEFAULT_BACKEND_PROFILES, _offline_decompose
+from agent_foundry.planner import _offline_decompose, configured_backends
 from agent_foundry.registry import discover_modules
 
 EXE = os.environ.get("ASSEMBLE_FOR_TEST")
@@ -27,7 +27,7 @@ class Native(unittest.TestCase):
         self.demo = Path(root.name).resolve() / "demo"
         self.demo.mkdir()
         self.out = self.demo.parent / "out"
-        profiles = [p.copy() for p in DEFAULT_BACKEND_PROFILES if p["backend"] in ("codex-exec", "agy")]
+        profiles = configured_backends({"primary": "codex", "reviewer": "carbon"})
         plan = _offline_decompose(
             "Change one independent file",
             self.demo,

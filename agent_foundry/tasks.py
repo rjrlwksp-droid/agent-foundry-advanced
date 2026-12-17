@@ -1,4 +1,4 @@
-"""Direct Codex requests, two independent readers, and disjoint image batches."""
+"""Single-tool requests, independent readers, and disjoint image batches."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from pathlib import Path
 from . import providers
 from .candidate import clean_source
 from .candidate import git as git_read
+from .roles import ADAPTERS, pair, review_model
 from .routing import Route, image_jobs
 from .runtime import StopRun, json_file, new_run, write_private
 from .verify_candidate import snapshot
@@ -55,7 +56,7 @@ def _bytes_png(path: Path) -> tuple[bytes, list[int]]:
 
 def _image_job(job: dict, output: Path, settings: dict) -> dict:
     provider, number = job["provider"], job["number"]
-    tool = "GPT Image" if provider == "codex" else "Nano Banana 3"
+    tool = ADAPTERS[provider].image_tool
     prompt = (
         f"Produce exactly one original PNG for item {number} with the built-in {tool} image tool. "
         "Use the real image-generation tool only. No downloaded images or programmatic substitutes. "
@@ -131,7 +132,7 @@ def _read_version(repo: Path) -> str:
 
 
 def readers(
-    route: Route, request: str, workspace: Path, run: Path, config: dict, reviewer: str | None, context: str
+    route: Route, request: str, workspace: Path, run: Path, config: dict, models: dict, context: str
 ) -> dict:
     base = _read_version(workspace) if context == "head" else None
     if base:
@@ -143,13 +144,13 @@ def readers(
         if route.mode == "review":
             role = (
                 "Check the stated behavior against the evidence. Include a falsifiable test."
-                if name == "codex"
+                if name == route.workers[0]
                 else "Act as an independent external reviewer. Seek a counterexample, consequences and missing evidence."
             )
         else:
             role = (
                 "Independently assess feasibility and identify concrete implementation steps."
-                if name == "codex"
+                if name == route.workers[0]
                 else "Independently check constraints, alternatives, edge cases and missing evidence."
             )
         context_note = (
@@ -162,7 +163,7 @@ def readers(
             "Give concise evidence, limitations and at most three findings. Answer in the user's language.\n"
             + request
         )
-        model = reviewer if name == "agy" else None
+        model = models.get(name)
         try:
             with tempfile.TemporaryDirectory(prefix="foundry-read-") as wd:
                 if base:
@@ -196,6 +197,10 @@ def run_task(
     reviewer: str | None = None,
 ) -> dict:
     result = route.public()
+    primary, peer = pair(config, required=not dry_run)
+    expected = (primary,) if route.mode == "solo" else (primary, peer)
+    if route.workers != expected:
+        raise StopRun("Tool selection changed after planning. Preview the request again")
     images = route.image_batch or route.mode == "images" or batch or route.count > 1
     if write and (route.mode != "solo" or images):
         raise StopRun("Direct workspace writes require solo mode. Images have their own output directory")
@@ -206,37 +211,42 @@ def run_task(
         result["assignments"] = [{k: v for k, v in row.items() if k != "brief"} for row in jobs]
     if route.mode == "review":
         named = bool(re.search(r"카본|carbon", request, re.IGNORECASE))
-        if named and reviewer and "carbon" not in reviewer.casefold():
-            raise StopRun("The requested Carbon review conflicts with --review-model")
-        result["requested_reviewer"] = reviewer or ("carbon" if named else config.get("reviewer", "carbon"))
+        chosen = review_model(config, peer, reviewer, carbon=named)
+        result["requested_reviewer"] = chosen or config.get(peer, {}).get("model")
     elif reviewer:
         raise StopRun("--review-model requires a review route")
     if dry_run:
         return {**result, "status": "DRY_RUN", "context": context, "workspace_write": write}
-    if "agy" in route.workers and not allow_external:
-        raise StopRun("This route would share work with AGY. Use --allow-external or choose --mode solo")
+    if len(route.workers) > 1 and not allow_external:
+        raise StopRun(
+            f"This route would share work with {peer}. Use --allow-external or choose --mode solo"
+        )
     if not workspace.is_dir():
         raise StopRun("Workspace not found")
     for worker in route.workers:
         providers.cli(worker, config)
-    agy_model = None
-    if "agy" in route.workers:
-        requested = result.get("requested_reviewer") or config["agy"].get("model")
-        if requested:
-            agy_model = providers.select_model(requested, providers.model_ids(config))
+    models = {name: config[name].get("model") for name in route.workers}
+    if route.mode == "review":
+        models[peer] = result["requested_reviewer"]
+    if models.get("agy"):
+        models["agy"] = providers.select_model(models["agy"], providers.model_ids(config))
+    config = {
+        **config,
+        **{name: {**config[name], "model": model} for name, model in models.items() if model},
+    }
     if not images and route.mode == "solo":
         output = new_run(location, workspace) if location else None
-        answer = providers.ask("codex", request, workspace, config, writable=write)
+        answer = providers.ask(primary, request, workspace, config, writable=write)
         result.update(status="RESPONDED", executed=True, **answer)
         if output:
-            write_private(output / "codex.md", answer["text"] + "\n")
+            write_private(output / f"{primary}.md", answer["text"] + "\n")
             result.update(run_dir=str(output))
         return result
     run = new_run(location, workspace)
     if images:
         detail = generate(route, jobs, run, config)
     else:
-        detail = readers(route, request, workspace, run, config, agy_model, context)
+        detail = readers(route, request, workspace, run, config, models, context)
     report = {**result, **detail, "executed": True, "run_dir": str(run)}
     json_file(run / "receipt.json", report)
     return report

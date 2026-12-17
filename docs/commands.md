@@ -24,38 +24,74 @@ Run `afa doctor` to read CLI versions, Codex image feature availability and the 
 
 | Mode | Accepted tags | Output |
 | --- | --- | --- |
-| `solo` | `[solo]`, `[단독]` | One Codex conversation or one image queue |
+| `solo` | `[solo]`, `[단독]` | One answer or one image queue on the selected tool |
 | `parallel` | `[parallel]`, `[병렬]` | Independent implementation and risk perspectives |
-| `review` | `[review]`, `[외감]`, `[교차검토]` | A Codex assessment and a separate reviewer |
+| `review` | `[review]`, `[외감]`, `[교차검토]` | A primary assessment and a separate search for counterexamples |
 | `images` | `[images]`, `[이미지]` | Two queues with disjoint numbered PNGs |
 | `auto` | `[auto]` or no tag | Local keyword and count matching |
 
 1. Explicit single-provider wording suppresses cross-provider routing. It conflicts with an explicit multi-provider request.
 2. Questions about a method or cost normally stay solo. Independent review phrases select review. Dependency and continuity cues keep an automatic image request together.
 3. An image creation verb, an image noun and a numeric count trigger image planning. Four or more independent items qualify by default. Naming both tools or asking for parallel execution can split two or more items. A count or JSON array explicitly requests image jobs. Each independent job starts with an empty directory.
-4. An explicit request for parallel analysis selects two readers. The default for everything else is one Codex request.
+4. An explicit request for parallel analysis selects two readers. Other requests stay with the primary tool.
 
 Language detection is a convenience. A request to write a program that creates images can be ambiguous. For sensitive work select `--mode solo` and review the preview. Explicit `--mode images` can override continuity heuristics. For consistent characters avoid a batch entirely and describe the sequence in one solo prompt.
 
 ```sh
 afa route "Create 7 independent cover images"
-afa route "Review this with Carbon"
+afa route "[review] Check the order limit"
 afa route "[solo] Generate a test plan"
 afa route "Create a matching set" --items examples/briefs.json --mode images
 ```
 
 Use `-` to read a prompt from standard input. It prevents the prompt from appearing in AFA's arguments. Your shell can still save command history. Use `--prompt` if the last words of a request end in `.json`. A missing blueprint path otherwise causes an error.
 
+## Connecting tools
+
+The two direct adapters are [Antigravity CLI](https://antigravity.google/docs/cli/headless/) (`agy`) and [Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode) (`codex`). Choose either for solo work. Install and sign in to both official CLIs if you want to split a request. Each CLI manages its own login.
+
+Without a configuration, `afa route` and `afa run --dry-run` describe the roles `primary` and `peer`. Use `--primary` to see how the same plan maps to installed tools. The following commands are offline and work even when neither tool is installed.
+
+```sh
+afa route "[review] Find gaps in the order limits"
+afa route "[review] Find gaps in the order limits" --primary agy
+afa route "[review] Find gaps in the order limits" --primary codex
+```
+
+| Chosen primary | Solo tool or first reader | Second reader or independent critic |
+| --- | --- | --- |
+| `agy` | Antigravity | Codex |
+| `codex` | Codex | Antigravity |
+
+A live prompt needs a selected primary. Save it in a private JSON file and pass `--config PATH`, or use `--primary` for one invocation. A command-line choice takes precedence. For example, these two independent configurations reverse the tool order.
+
+```json
+{"primary": "agy"}
+```
+
+```json
+{"primary": "codex", "reviewer": "carbon"}
+```
+
+In the second example, `carbon` requests an available non-orchestrator Carbon variant from the AGY model catalog. The alias is optional. To request one exact model, supply its ID. Without a reviewer setting the peer uses its configured model or CLI default for direct reviews. Changing the primary may require changing a provider-specific reviewer setting as well. There is no automatic fallback.
+
+**Updating from 0.2.** Set `primary` explicitly before a live prompt or before generating a scoped code plan. Add `reviewer` if you previously relied on a particular reviewer. Existing saved plans carry their own backends. Read the plan before reusing it.
+
 ## Live requests
 
-Start with the official [Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode). For cross-provider routing install [Antigravity CLI](https://antigravity.google/docs/cli/headless/). Sign in with the official tools. AFA does not transport tokens between the two.
+The following examples can send your prompt to hosted services. Run only the examples you intend to authorize.
 
-- **Solo** uses `codex exec` with ephemeral history and a read-only sandbox by default. The direct adapter passes `--ignore-user-config`, so custom routing from the user configuration is not needed. Set `codex.model` explicitly if you require a particular model. `--write` lets this single worker change the selected workspace directly. Use version control before enabling it. The separate candidate checks apply to blueprints only.
-- **Parallel and review** send the prompt to separate working directories. `--context head` includes all regular tracked file contents from the current commit. A dirty source is refused. File names and content in a trusted repository may still include sensitive data. Check permissions and the snapshot first. The original Git metadata, untracked files, caches and ignored dependencies are excluded.
-- **Review** resolves Carbon through `agy models`. Use `--review-model MODEL_ID` for a different catalog entry. An explicit request for Carbon takes precedence over a general reviewer setting. Unavailable choices stop. AFA records host model IDs only when the CLI reports them.
-- **Images** request the built-in GPT Image and [Nano Banana 3](https://antigravity.google/blog/nano-banana-3/) tools through the official CLIs. Nano Banana 3 is a tool request, not an AGY host model ID. Each lane runs one job at a time. A failure stops new jobs on that lane and leaves completed results available. PNG container structure, dimensions, CRCs and SHA-256 duplicates are checked. Visually inspect all results. A PNG alone cannot establish which engine created it.
+```sh
+afa run "[solo] Explain stable sorting" --primary agy
+afa run "[review] Check this claim: all sorts are stable" --primary codex --allow-external
+```
 
-`--allow-external` permits additional providers for one invocation. It is required for both readers, split images and cross-provider blueprints. Codex itself also uses a hosted service. `--allow-external` is not a network firewall. Provider accounts, installed plugins, trust settings, plan limits, model availability and billing still apply.
+- **Solo** runs in the selected workspace with read-only controls by default. `--write` permits direct edits. Use version control before enabling it. Only scoped code plans use the candidate checks. The Codex adapter runs `codex exec --ephemeral --ignore-user-config`. The AGY adapter uses headless mode with sandbox settings and requests `accept-edits` for writes.
+- **Parallel and review** send the prompt to separate working directories. `--context head` includes every supported regular tracked file from the current commit. A dirty source is refused. Tracked files may contain sensitive information. Check the entire snapshot before sharing it. The original Git metadata and untracked files stay out of the snapshot.
+- **Review** accepts `--review-model MODEL_ID` to select a model for the second reader. If a request explicitly asks for a Carbon review, choose the AGY adapter as the peer. Conflicting model choices stop. The AGY adapter checks requested models against `agy models`. AFA records host model IDs only when the CLI reports them.
+- **Images** alternate independent jobs between the primary and peer on a split request. Each queue handles one item at a time. The adapters request the built-in GPT Image and [Nano Banana 3](https://antigravity.google/blog/nano-banana-3/) tools. Host models and image tools have separate identities. A failure stops new jobs on that queue and leaves completed results available. Foundry checks PNG structure, dimensions, CRCs and duplicate SHA-256 digests. Visually inspect the results. A PNG alone cannot establish which engine created it.
+
+`--allow-external` permits sending the task to an additional provider for one invocation. Two readers, split images and cross-provider blueprints require this flag. A single primary can also use a hosted service. Provider accounts, installed plugins, trust settings, plan limits, model availability and billing still apply.
 
 The default `subscription-only` policy removes common API key and endpoint overrides from child environments and sets the corresponding policy for llm-assemble. Direct adapters rely on the official CLI login and cannot guarantee its billing source. Check the active login before use. AFA never switches to another account or reassigns work when a limit is reached.
 
@@ -65,18 +101,18 @@ Use this path for parallel writes that should reach a single integration point. 
 
 1. Obtain and review [llm-assemble](https://github.com/Dominic-DK/llm-assemble/tree/dd9c3e10ddada7e0c78e95108e3ff981c7e8c91f) separately. The adapter was tested against the `gate` interface of that revision. Its full `run` command invokes its own backend CLIs and uses its own isolation. Pass a trusted `--assemble-script`, an `assemble_script` setting or the `AGENT_FOUNDRY_ASSEMBLE_SCRIPT` environment variable. The conventional default location is `~/.agents/skills/llm-assemble/scripts/assemble.py`. No dependency is downloaded automatically.
 2. Define a trusted policy file containing disjoint write scope and one or more required checks. Review [this Python example](../examples/policy.json). Adapt the test command and interpreter to the project. Test discovery that runs zero tests should fail. Use an absolute interpreter when environments differ.
-3. Create a plan and review its paths, roles, models, prompts and shared contracts. The CLI plans offline. The two `--owned` arguments below give a different builder to each subtree. `--with-scout` adds a preliminary inspection stage. No model runs until the live step.
+3. Create a plan and review its paths, roles, models, prompts and shared contracts. The CLI plans offline. The two `--owned` arguments below give a different builder to each subtree. `--with-scout` adds a preliminary inspection stage. For this example, save one of the configurations above as `../tools.json` and set `agy.model` to an available ID if AGY is the writer or no explicit AGY reviewer was selected. The offline planner records your choices. Recreate the plan to change its backends. No model runs until the live step.
 
 ```sh
-afa plan "Refactor tokenizer and renderer" --owned src/tokenizer --owned src/renderer --out ../plan.json
+afa plan "Refactor tokenizer and renderer" --config ../tools.json --owned src/tokenizer --owned src/renderer --out ../plan.json
 afa check ../plan.json --json
-afa run ../plan.json --dry-run --run-dir ../preview
+afa run ../plan.json --config ../tools.json --dry-run --run-dir ../preview
 ```
 
-4. From the source repository root, after approval to share the committed snapshot, use a fresh run directory. Replace the two external paths with your own trusted inputs.
+4. From the source repository root, after approval to share the committed snapshot, use a fresh run directory. Use your own trusted paths. An AGY worker in a live blueprint must have a model ID or a supported alias. A saved plan can also use other backends supported by the external bridge. Inspect every one before execution.
 
 ```sh
-afa run ../plan.json --policy ../checks.json --assemble-script ../llm-assemble/scripts/assemble.py --allow-external --run-dir ../candidate-01
+afa run ../plan.json --config ../tools.json --policy ../checks.json --assemble-script ../llm-assemble/scripts/assemble.py --allow-external --run-dir ../candidate-01
 ```
 
 5. Read `receipt.json`. A `CHECKED` result includes `changes.patch`, the checked commit and its tree hash. Review the patch, then rerun the checks. These commands leave the source untouched.
@@ -98,7 +134,8 @@ Pass `--config PATH` to the relevant command. No file is automatically loaded fr
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `codex` and `agy` | `{}` | Optional `executable` and `model` for each CLI. Use a native executable for blueprint overrides. |
-| `reviewer` | `carbon` | Preferred AGY reviewer alias or exact model ID. Blueprint family declarations must match. |
+| `primary` | Unset | Choose `agy` or `codex` for solo work and the first role in a pair. |
+| `reviewer` | Unset | Select an optional model on the peer. Blueprint family declarations must match. |
 | `image_threshold` | 4 | Minimum independent image count for an automatic split |
 | `max_images` | 32 | Per-request cap, at most 1000 |
 | `max_workers` | 4 | Concurrent stage limit, 1–32. Prompt routes use at most two. |
@@ -112,6 +149,6 @@ Pass `--config PATH` to the relevant command. No file is automatically loaded fr
 
 Prompt runs can use `--run-dir PATH` to choose an unused location outside the workspace. Without one, reader and image runs create a private temporary results directory. Copy important outputs before OS cleanup. Solo text prints to stdout. `--json` returns a machine-readable object. Outputs can contain prompts, paths, generated files, CLI logs and model replies. Keep them private.
 
-Successful commands return 0. A failed run, failed check, missing Codex installation or partial one-shot quota read returns 1. Invalid requests or unmet prerequisites usually return 2. Use the result status alongside the exit code. `REVIEW` always requires human interpretation.
+Successful commands return 0. A failed run, failed check or partial one-shot quota read returns 1. The `doctor` command returns 1 if the selected tool is missing, or if no supported tool is installed when the choice is open. Inspect the reported model and feature details separately. Invalid requests or unmet prerequisites usually return 2. Use the result status alongside the exit code. `REVIEW` always requires human interpretation.
 
 The upstream `status`, `materialize` and `evolve` commands remain available. Materialization writes project modules. Promoting a module copies it into the installed library. Evolution analysis reads local run logs and writes a plan only if explicitly requested. Use them on trusted inputs. They do not automatically execute at startup.

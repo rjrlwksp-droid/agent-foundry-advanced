@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-foundry-advanced"
-version = "0.2.0"
-description = "Codex-first orchestration, independent review, isolated candidate checks and a local quota monitor."
+version = "0.3.0"
+description = "Plan independent tasks, review their combined changes and export a tested patch."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []

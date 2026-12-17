@@ -42,7 +42,12 @@ class TestEvolveAndTelemetry(unittest.TestCase):
             mock = root / "assemble.py"
             mock.write_text(MOCK_ASSEMBLE, encoding="utf-8")
             plan, _ = plan_from_intent(
-                "one file implementation", ws, use_llm=False, gear="ephemeral", owned_hints=["result.txt"]
+                "one file implementation",
+                ws,
+                use_llm=False,
+                gear="ephemeral",
+                owned_hints=["result.txt"],
+                config={"primary": "codex"},
             )
             summary = execute_plan(plan, ws, root / "run", assemble_script=mock)
             self.assertTrue(summary["trace_id"])

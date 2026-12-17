@@ -133,6 +133,7 @@ class TestAgentFoundryCore(unittest.TestCase):
                 "계산기 모듈과 테스트를 병렬로 분리 구현하고 교차 리뷰해줘",
                 td,
                 use_llm=False,
+                config={"primary": "codex"},
                 owned_hints=["calc.py", "test_calc.py"],
             )
             self.assertEqual(meta["planner_mode"], "offline")
@@ -182,6 +183,7 @@ class TestAgentFoundryCore(unittest.TestCase):
                 "calc.py 모듈 작성 및 교차 검증",
                 ws,
                 use_llm=False,
+                config={"primary": "codex"},
                 gear="ephemeral",
                 owned_hints=["calc.py"],
             )

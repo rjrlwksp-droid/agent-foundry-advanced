@@ -26,10 +26,10 @@ ASSEMBLE_FOR_TEST="$PWD/../llm-assemble/scripts/assemble.py" python3 -B -X utf8 
 
 | Layer | Real behavior exercised | Substitute |
 | --- | --- | --- |
-| Planning and dispatch | Prompt interpretation, dry runs, concurrent queues, permission checks and failure stops | Model calls |
+| Planning and dispatch | Unbound previews, both tool orders, opt-in sharing, independent queues and failure stops | Model calls |
 | Artifacts | PNG structure, checksums, duplicate detection, safe paths | Generated test PNGs |
 | Quota | Account-bound estimates, duplicate detection, gaps, expiration, response shapes, local HTTP server and a real stdio subprocess | Simulated account and provider data |
-| Code | Temporary Git repositories, separate copies, concurrent writers, serialized integration, verified bytes and branch state, patch creation and replay checks | Builder and critic answers |
+| Code | Temporary Git repositories, separate copies, concurrent writers, reversed builder and reviewer roles, model mismatch checks, serialized integration, verified bytes and branch state, patch creation and replay checks | Builder and critic answers |
 | Optional bridge | Actual `assemble.py gate --require-observed-coverage` on synthetic reports | Provider invocation and observed-file fixtures |
 
 To exercise the application interface without any login, start `afa quota --demo --serve`. Inspect both URLs at phone and desktop widths, toggle the language and confirm each view displays four labeled examples. Use `afa quota --demo --widget` on a graphical desktop with Tk.
@@ -43,4 +43,4 @@ python -m pip install build
 python -m build
 ```
 
-Install the resulting wheel in a fresh environment, leave the checkout and run `afa --version`, `afa quota --demo --serve` and `afa plan "Check module discovery" --owned src --json`. The package must include the web assets and the three built-in skill documents. Source-only examples stay in the repository.
+Install the resulting wheel in a fresh environment, leave the checkout and run `afa --version`, `afa quota --demo --serve` and `afa plan "Check module discovery" --primary agy --owned src --json`. The package must include the web assets and the three built-in skill documents. Source-only examples stay in the repository.

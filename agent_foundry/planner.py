@@ -13,6 +13,8 @@ from typing import Any
 from .assembler_bridge import DEFAULT_ASSEMBLE_SCRIPT, RUN_POLICY
 from .blueprint import infer_family, normalize_blueprint, slugify
 from .registry import DEFAULT_LIBRARY_ROOT, discover_modules, match_reusable_skill
+from .roles import ADAPTERS, pair, review_model
+from .runtime import StopRun
 from .telemetry import new_trace_id
 
 logger = logging.getLogger("agent_foundry.planner")
@@ -32,12 +34,6 @@ SKIP_TREE_DIRS = {
     ".vscode",
     "_workspace",
 }
-
-DEFAULT_BACKEND_PROFILES: list[dict[str, str]] = [
-    {"backend": "codex-exec", "model": "default", "family": "openai"},
-    {"backend": "claude", "model": "default", "family": "anthropic"},
-    {"backend": "agy", "model": "carbon", "family": "google"},
-]
 
 PLAN_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -88,7 +84,7 @@ def inspect_workspace_tree(workspace_root: str | Path, limit: int = 60) -> list[
 def detect_available_backends(assemble_script: Path = DEFAULT_ASSEMBLE_SCRIPT) -> list[dict[str, str]]:
     """Query `assemble.py doctor` for currently authenticated subscription backends."""
     if not assemble_script.exists():
-        return list(DEFAULT_BACKEND_PROFILES)
+        return []
     try:
         proc = subprocess.run(
             [sys.executable, str(assemble_script), "doctor"],
@@ -98,10 +94,10 @@ def detect_available_backends(assemble_script: Path = DEFAULT_ASSEMBLE_SCRIPT) -
             check=False,
         )
         if proc.returncode != 0:
-            return list(DEFAULT_BACKEND_PROFILES)
+            return []
         doc = json.loads(proc.stdout)
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
-        return list(DEFAULT_BACKEND_PROFILES)
+        return []
 
     subs = doc.get("subscription_backends") or []
     codex_listed = doc.get("codex_listed_models") or []
@@ -117,32 +113,33 @@ def detect_available_backends(assemble_script: Path = DEFAULT_ASSEMBLE_SCRIPT) -
     if "claude" in subs:
         profiles.append({"backend": "claude", "model": "default", "family": "anthropic"})
     if "agy" in subs:
-        profiles.append({"backend": "agy", "model": "carbon", "family": "google"})
-    return profiles or list(DEFAULT_BACKEND_PROFILES)
+        profiles.append({"backend": "agy", "model": "default", "family": "google"})
+    return profiles
+
+
+def configured_backends(config: dict) -> list[dict[str, str]]:
+    """Build an ordered writer / critic pair from explicit operator choices."""
+    primary, peer = pair(config, required=True)
+    profiles = []
+    for name in (primary, peer):
+        model = config.get(name, {}).get("model", "default")
+        if name == peer:
+            model = review_model(config, peer) or model
+        backend = ADAPTERS[name].backend
+        profiles.append({"backend": backend, "model": model, "family": infer_family(backend, model)})
+    if profiles[0]["family"] == profiles[1]["family"]:
+        raise StopRun("Choose a critic from a different model family")
+    return profiles
 
 
 def _pick_runtime(
-    available: list[dict[str, str]],
-    *,
-    mode: str,
-    exclude_family: str | None = None,
+    available: list[dict[str, str]], *, mode: str, exclude_family: str | None = None
 ) -> dict[str, str]:
-    cands = [p for p in available if p["family"] != exclude_family]
-    if not cands:
-        cands = [p for p in DEFAULT_BACKEND_PROFILES if p["family"] != exclude_family] or list(
-            DEFAULT_BACKEND_PROFILES
-        )
-    if mode == "write":
-        for pref in ("codex-exec", "claude", "agy"):
-            for c in cands:
-                if c["backend"] == pref:
-                    return c
-    else:
-        for pref in ("agy", "claude", "codex-exec"):
-            for c in cands:
-                if c["backend"] == pref:
-                    return c
-    return cands[0]
+    """Honor the order supplied by the caller. Do not silently add other tools."""
+    for profile in available:
+        if profile["family"] != exclude_family:
+            return profile
+    raise StopRun(f"No eligible {mode} adapter in this plan")
 
 
 def _extract_json_block(text: str) -> dict[str, Any] | None:
@@ -591,6 +588,7 @@ def plan_from_intent(
     workspace_root: str | Path,
     *,
     use_llm: bool = False,
+    config: dict | None = None,
     gear: str = "auto",
     owned_hints: list[str] | None = None,
     include_scout: bool = False,
@@ -601,8 +599,7 @@ def plan_from_intent(
     ws = Path(workspace_root).resolve()
     trace_id = new_trace_id()
     discovered = discover_modules(ws, library_root or DEFAULT_LIBRARY_ROOT)
-    available = detect_available_backends(assemble_script) if use_llm else list(DEFAULT_BACKEND_PROFILES)
-    tree = inspect_workspace_tree(ws, limit=50)
+    available = configured_backends(config or {})
 
     meta: dict[str, Any] = {
         "planner_mode": "offline",
@@ -612,6 +609,7 @@ def plan_from_intent(
     }
 
     if use_llm and assemble_script.exists():
+        tree = inspect_workspace_tree(ws, limit=50)
         prompt = (
             "너는 멀티에이전트 팀 설계자다. 아래 사용자 의도와 작업 폴더 구조를 보고, "
             "역할을 최소한의 독립 에이전트(Who)로 분리해 JSON만 출력하라.\n"
@@ -632,7 +630,8 @@ def plan_from_intent(
                     "call",
                     *RUN_POLICY,
                     "--backend",
-                    "codex-exec",
+                    available[0]["backend"],
+                    *(["--model", available[0]["model"]] if available[0]["model"] != "default" else []),
                     "--mode",
                     "read-only",
                     "--effort",

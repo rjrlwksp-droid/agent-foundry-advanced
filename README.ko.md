@@ -1,72 +1,49 @@
 # Agent Foundry Advanced
 
-[English](README.md) · [명령어와 설정](docs/commands.md) · [쿼터 모니터](docs/quota.md) · [검증 설계](DESIGN.md)
+[English](README.md) · 원작 [Agent Foundry](https://github.com/Dominic-DK/agent-foundry) · 원저자 [Dominic-DK](https://github.com/Dominic-DK) · [기여자](CONTRIBUTORS.md)
 
-평소에는 Codex가 혼자 작업합니다. 서로 의존하지 않는 조사, 독립 검토, 다량 이미지 생성, 파일별 분업이 필요할 때만 다른 도구를 같이 씁니다. **남은 한도로 계정이나 작업자를 바꾸지 않습니다.** [Dominic-DK의 Agent Foundry](https://github.com/Dominic-DK/agent-foundry)를 바탕으로 만든 공개 포크입니다.
+Agent Foundry Advanced는 여러 AI 에이전트에 일을 나눠 맡기고 결과를 검증하는 명령줄 도구입니다. **독립적인 일만 나누고, 함께 동작해야 하는 코드는 합쳐서 검사합니다.** 어떤 도구에 맡길지는 사용자가 정합니다.
 
-## 계정 없이 먼저 확인하기
+## 따로 테스트하면 놓치는 문제
 
-Python 3.10 이상과 Git이 필요합니다. 상위 프로젝트와 파이썬 모듈 이름이 같아서 별도 가상환경을 권합니다. 아래 명령은 모델을 호출하지 않습니다.
+주문 화면에는 수량이 1개로 표시되고, 서버는 한 번에 최대 4개까지 주문을 받습니다. 한 에이전트가 화면의 기본 수량을 3개로 올립니다. 다른 에이전트는 서버의 주문 상한을 2개로 낮춥니다.
 
-```sh
+| 변경 | 기본 수량 | 주문 상한 | 검사 결과 |
+| --- | --- | --- | --- |
+| 변경 A | 3 | 4 | 통과 |
+| 변경 B | 1 | 2 | 통과 |
+| 합친 결과 | 3 | 2 | 실패 (3 > 2) |
+
+두 파일을 합칠 때 Git은 충돌을 보고하지 않습니다. 하지만 고객이 화면에 뜬 수량 그대로 주문하면 서버가 거절합니다. 이 문제를 잡으려면 프로젝트 테스트에 `기본 수량 ≤ 주문 상한`이라는 조건이 있어야 합니다.
+
+코드를 나눠 고칠 때 각 에이전트는 별도 작업 공간을 씁니다. Foundry는 두 변경을 합친 코드에 대해 독립 검토와 필수 테스트를 진행합니다. **검사에 실패하면 패치를 내보내지 않습니다.** 통과하면 패치와 검사 기록을 남깁니다. 적용 여부는 사용자가 결정합니다.
+
+## 작업 분담 미리 보기
+
+Python 3.10 이상으로 다음 예제를 실행해 보세요. 로그인이나 API 키가 필요 없습니다.
+
+```bash
 git clone https://github.com/rjrlwksp-droid/agent-foundry-advanced.git
 cd agent-foundry-advanced
 python -m pip install .
-afa route "이 오류를 설명해줘"
-afa route "서로 다른 포스터 이미지 8장 만들어줘"
-afa run "[외감] 이 설계의 빈틈을 찾아줘" --dry-run
-afa quota --demo --serve --lang ko
+afa route "[외감] 기본 수량이 주문 상한을 넘는 경우를 찾아줘"
 ```
 
-설치하지 않고 저장소 안에서 `afa` 대신 `python -m agent_foundry`를 써도 됩니다. 마지막 명령은 대시보드와 작은 위젯의 로컬 주소 두 개를 출력합니다. Ctrl+C로 종료하세요.
+결과의 `workers`에 `primary`와 `peer`가 표시됩니다. 한쪽은 요청을 분석하고 다른 쪽은 독립적으로 반례를 찾는다는 뜻입니다. `afa route`는 계획만 보여 줍니다. 요청을 외부로 보내거나 프로젝트 파일을 수정하지 않습니다.
 
-![가상 프로필로 보는 한도 대시보드](docs/images/quota-ko.png)
+## 작업 방식 선택
 
-## 어떤 프롬프트를 어떻게 처리하나
+보통 한 도구가 처리합니다. 독립 검토나 병렬 조사, 여러 장의 이미지 생성을 요청하면 분업을 제안할 수 있습니다. 다음 태그로 방식을 직접 지정할 수 있습니다.
 
-| 요청 예시 | 처리 방식 |
+| 태그 | 동작 |
 | --- | --- |
-| “이 함수 설명해줘”, “같은 인물로 연결되는 장면 그려줘” | Codex 단독. 단계를 순서대로 진행해야 하거나 같은 상태를 유지하는 작업에 적합합니다. |
-| `[단독] 설정 파일 수정해줘` | Codex만 씁니다. CLI에서 직접 파일 수정까지 허용하려면 `--write`를 붙입니다. |
-| `[병렬] 두 가지 설계의 장단점을 조사해줘` | Codex와 Antigravity가 각자 답합니다. 두 답변 파일을 모두 남깁니다. |
-| `[외감] 이 설계의 허점을 검토해줘` | Codex와 독립 검토자 Carbon이 따로 검토합니다. Carbon이 없으면 중단합니다. |
-| `[이미지] 서로 다른 포스터 8장 만들어줘` | 홀수는 GPT Image, 짝수는 Nano Banana 3에 요청합니다. 한쪽이 실패하면 해당 줄의 남은 작업을 보류합니다. |
-| `--owned`로 나눈 코드 작업 | Foundry가 작업 디렉터리를 분리하고 검토와 통합 테스트를 거친 패치를 내보냅니다. |
+| `[단독]` | 한 도구에서 작업을 끝까지 처리 |
+| `[병렬]` | 같은 질문에 대한 독립적인 답변 두 개를 수집 |
+| `[외감]`, `[교차검토]` | 분석과 별개로 반례와 빠진 조건을 검토 |
+| `[이미지]` | 서로 독립적인 이미지를 두 도구에 분배. `--count 4`처럼 수량을 지정 |
 
-명시적인 태그가 없으면 일반 작업은 단독으로 분류합니다. 독립 이미지 요청은 기본 4장부터 나눕니다. 태그를 붙이거나 `--mode solo|parallel|review|images` 중 하나를 지정할 수 있습니다. 자연어 판별은 규칙 기반이라 중요한 작업은 `afa route`로 먼저 확인하세요.
+실제로 실행하려면 `afa run`에서 `--primary`로 주 도구를 지정하거나 `--config`로 개인 설정 파일을 불러오세요. 다른 서비스에도 요청을 보내려면 `--allow-external`이 필요합니다. 사용량은 조회만 하며 한도가 줄어도 도구나 계정을 자동으로 바꾸지 않습니다.
 
-**적용 범위**는 이 CLI와 [선택 설치용 스킬](skills/agent-foundry-advanced/SKILL.md)입니다. 기존 Codex 앱이나 일반 채팅의 입력을 가로채지 않습니다.
+단독 실행에서 `--write`를 켜면 작업 폴더를 직접 수정합니다. 위 예시처럼 **합친 코드를 검증한 뒤 패치를 받으려면** [코드 분업 절차](docs/commands.md#scoped-code-candidates)를 사용하세요. 작업 계획, 검증 정책, Git, `llm-assemble`이 필요합니다.
 
-## 실제로 실행하기
-
-[공식 Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode)에 로그인하세요. 병렬·외감·이미지 분할에는 [공식 Antigravity CLI](https://antigravity.google/docs/cli/headless/)도 필요합니다. `afa doctor`로 사용 가능한 CLI와 모델을 확인할 수 있습니다.
-
-```sh
-afa run "코드에서 설정을 읽는 부분을 설명해줘"
-afa run "[병렬] 오프라인 검색을 구현할 방법 두 가지를 비교해줘" --allow-external
-afa run "[외감] 파서에서 누락된 예외를 찾아줘" --context head --allow-external
-afa run "두 색만 쓰는 인쇄 포스터 스타일" --mode images --items examples/briefs.json --allow-external
-```
-
-다른 서비스로 보낼 때만 `--allow-external`을 명시합니다. 기본 병렬 검토는 프롬프트만 보냅니다. `--context head`를 붙이면 현재 커밋의 추적 파일 전체를 검토자에게 제공합니다. 공유가 허용된 저장소인지 먼저 확인하세요. 결과에 `REVIEW`가 뜨면 두 답변이나 생성된 이미지를 직접 비교하세요. PNG의 크기와 해시는 검사하지만 실제 이미지 엔진 버전과 미적 완성도까지 확인할 수는 없습니다.
-
-## 코드 변경 검증
-
-```sh
-afa plan "두 모듈을 분리해서 정리해줘" --owned src/parser --owned src/format --out ../plan.json
-afa check ../plan.json --json
-afa run ../plan.json --dry-run
-```
-
-실행에는 별도 [llm-assemble](https://github.com/Dominic-DK/llm-assemble)과 저장소 밖에 둔 검증 정책이 필요합니다. [실제 명령과 예제](docs/commands.md#scoped-code-candidates)를 참고하세요. 각 작업자에게 전용 복사본을 주고 검토자는 최종 통합 상태를 봅니다. 변경된 모든 파일에 검토 증거가 있어야 하고 지정한 검사가 모두 성공해야 `changes.patch`를 만듭니다. `afa verify`로 원본 커밋과 검증 자료가 그대로인지 재확인할 수 있습니다. 자동 병합과 계정 전환은 없습니다.
-
-## 쿼터 확인
-
-- `afa quota --lang ko`로 터미널에서 한 번 조회합니다.
-- `afa quota --serve --lang ko`로 로컬 웹 대시보드와 작은 위젯을 엽니다.
-- `afa quota --widget --lang ko`는 Tk가 설치된 데스크톱에서 항상 위에 표시되는 작은 창을 엽니다.
-- [설정 예제](examples/settings.json)를 별도 위치로 복사한 뒤 `--config`로 지정하면 프로필 개수, 별칭, 실행 경로와 갱신 간격을 바꿀 수 있습니다. [WSL과 추가 프로필](docs/quota.md#multiple-environments)도 지원합니다.
-
-초기화 시각은 이 기기의 시간대에 맞춥니다. 하루 기준은 남은 주간 한도를 남은 일수로 나눈 참고값입니다. 로그인 정보와 설정은 공식 도구에서 관리합니다. 모니터는 읽기만 하며 계정을 전환하거나 한도 초기화 기능을 실행하지 않습니다.
-
-[원저자와 기여 내역](CONTRIBUTORS.md) · [검증 범위](docs/testing.md)
+[실행 도구 연결](docs/commands.md) · [설계와 검증 과정](DESIGN.md) · [사용량과 위젯](docs/quota.md) · [테스트](docs/testing.md)

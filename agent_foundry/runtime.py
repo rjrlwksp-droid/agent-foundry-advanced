@@ -20,12 +20,13 @@ def read_json(path: str | Path) -> Any:
     return json.loads(Path(path).expanduser().read_text(encoding="utf-8-sig"))
 
 
-def load_settings(path: str | None = None) -> dict:
+def load_settings(path: str | None = None, *, primary: str | None = None) -> dict:
     # Never trust a config file just because it is present in a worker checkout.
     raw = read_json(path) if path else {}
     if not isinstance(raw, dict):
         raise StopRun("Configuration must be a JSON object")
     allowed = {
+        "primary",
         "codex",
         "agy",
         "reviewer",
@@ -41,6 +42,10 @@ def load_settings(path: str | None = None) -> dict:
     unknown = raw.keys() - allowed
     if unknown:
         raise StopRun("Unknown configuration keys: " + ", ".join(sorted(unknown)))
+    if primary is not None:
+        raw["primary"] = primary
+    if "primary" in raw and raw["primary"] not in ("agy", "codex"):
+        raise StopRun("primary must identify an installed adapter, agy or codex")
     for key, default, low, high in [
         ("image_threshold", 4, 2, 1000),
         ("max_images", 32, 1, 1000),

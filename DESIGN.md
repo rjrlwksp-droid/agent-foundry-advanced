@@ -2,7 +2,22 @@
 
 [Home](README.md) · [Commands](docs/commands.md) · [Tests](docs/testing.md)
 
-Agent Foundry Advanced keeps one scheduler. The planner and staged runner descend from [Dominic-DK's Agent Foundry](https://github.com/Dominic-DK/agent-foundry). Agent Assemble contributed design ideas for isolating writers, identifying exact changes, stopping on incomplete evidence and issuing a short receipt. The final combined tree check is an additional control in this fork.
+## Design principles
+
+**Decide what success means before choosing a tool.** A request describes the task, what can run independently and what evidence will count. The operator chooses which tools can receive that work. The project supplies the tests that define a valid result.
+
+1. **Keep dependent work together.** One tool can handle an ordinary request. Parallel readers make sense when a second perspective matters. Parallel writers need exclusive paths and a shared contract.
+2. **Assign responsibility once.** Each writer owns a specific part of the change. Foundry alone combines the files, checks the result and produces the patch. Human review controls application.
+3. **Test the exact state you will use.** Reviewers can challenge assumptions. Only the project's checks can demonstrate that the combined code satisfies the rules those checks cover. Missing evidence stops the run.
+4. **Keep tool choice explicit.** Preview roles without a login. Bind them to supported adapters at the user's request. An unavailable tool or exhausted account never authorizes a replacement. Usage readers have no control over execution.
+
+## From a request to an assignment
+
+An offline preview names the first role `primary` and the other `peer`. For a review, each reader gets the same brief without the other reader's answer. For images, item numbers determine the assignment. For scoped code, the selected primary receives the write scopes and a separate model family reviews the combined result. Generated blueprints record the chosen backends. Inspect a saved plan before sharing code.
+
+The [adapter registry](agent_foundry/roles.py) names the two current direct integrations. Either can take the first role. Adding another integration would also require an explicit peer choice, capability checks and tests of its execution and reporting protocol.
+
+The planner and staged runner come from [Dominic-DK's Agent Foundry](https://github.com/Dominic-DK/agent-foundry). Agent Assemble informed the isolation, ownership checks, escalation rules and short receipts. This fork adds a check of the combined Git tree before patch export.
 
 ## Three independent paths
 
@@ -12,7 +27,7 @@ Agent Foundry Advanced keeps one scheduler. The planner and staged runner descen
 | Scoped code | Foundry stages with an isolated integration controller | Private Git candidate, report, checks and a patch |
 | Quota | Read-only monitor | Terminal, loopback dashboard or Tk widget |
 
-There is no quota edge back into execution. A missing model, timeout, denial or exhausted window cannot silently redirect the task. Built-in language routing is deterministic. It does not automatically intercept ordinary Codex chats.
+Only an explicit CLI invocation starts this workflow. Ordinary host conversations continue independently. A direct solo edit with `--write` changes the selected workspace and bypasses the code candidate process below.
 
 ## Why the combined tree matters
 

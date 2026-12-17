@@ -58,7 +58,7 @@ else:
             (home / (name + ".png")).write_bytes(png(i + 1))
         (self.root / "private.txt").write_text("Private local test input", encoding="utf-8")
 
-    def exercise(self, task):
+    def exercise(self, task, primary="codex"):
         output = io.StringIO()
 
         def adapter(name, settings):
@@ -69,6 +69,8 @@ else:
                 [
                     "run",
                     task,
+                    "--primary",
+                    primary,
                     "--workspace",
                     str(self.root),
                     "--run-dir",
@@ -88,6 +90,18 @@ else:
         self.assertEqual(data["readers"][1]["reported_model"], "gemini-carbon-high")
         for name in ("codex", "agy"):
             self.assertEqual((self.output / (name + ".md")).read_text().strip(), name + " reply")
+
+    def test_reverse_review_via_two_programs(self):
+        data = self.exercise("[review] approved brief", primary="agy")
+        self.assertEqual([r["provider"] for r in data["readers"]], ["agy", "codex"])
+        self.assertEqual(data["readers"][0]["reported_model"], "gemini-carbon-high")
+        self.assertIsNone(data["requested_reviewer"])
+
+    def test_reverse_image_order(self):
+        data = self.exercise("[images] Create 2 icons for an approved brief", primary="agy")
+        self.assertEqual([row["requested_tool"] for row in data["images"]], ["Nano Banana 3", "GPT Image"])
+        self.assertEqual((self.output / "image-0001.png").read_bytes(), png(2))
+        self.assertEqual((self.output / "image-0002.png").read_bytes(), png(1))
 
     def test_images_via_two_programs(self):
         result = self.exercise("[images] Create 2 icons for an approved brief")

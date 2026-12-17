@@ -35,7 +35,7 @@ def png(color):
 
 class Routes(unittest.TestCase):
     def setUp(self):
-        self.config = load_settings()
+        self.config = load_settings(primary="codex")
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.base = Path(temporary.name).resolve()

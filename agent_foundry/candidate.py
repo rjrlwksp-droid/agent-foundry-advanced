@@ -15,6 +15,7 @@ from .assembler_bridge import DEFAULT_ASSEMBLE_SCRIPT
 from .blueprint import infer_family
 from .doctor_gate import check_plan_ready
 from .providers import model_ids, select_model
+from .roles import ADAPTERS, pair, review_model
 from .runner import execute_plan
 from .runtime import StopRun, json_file, new_run, program, read_json
 from .verify_candidate import safe_rel, snapshot, verify
@@ -162,8 +163,8 @@ class Candidate:
             if name and name != "default" and report.get("requested_model") != name:
                 raise StopRun("The requested model differs from the approved plan")
             actual_model = report.get("observed_model")
-            if name and "carbon" in name.casefold() and actual_model and actual_model != name:
-                raise StopRun("Unexpected Carbon reviewer model")
+            if name and name != "default" and actual_model and actual_model != name:
+                raise StopRun("The observed model differs from the approved plan")
             changed = git(slot, "diff", "--no-renames", "--name-only", "-z", "HEAD", "--")
             untracked = git(slot, "ls-files", "--others", "-z")
             actual = set((changed + untracked).decode().split("\0")[:-1])
@@ -227,18 +228,19 @@ def _planned_models(plan: dict, config: dict, dry: bool) -> None:
     for worker in plan["agents"]:
         # Only explicit operator configuration chooses an executable.
         worker.pop("_cli_executable", None)
-        adapter = {"codex-exec": "codex", "agy": "agy"}.get(worker["backend"])
+        adapter = next((key for key, spec in ADAPTERS.items() if spec.backend == worker["backend"]), None)
         if adapter and config[adapter].get("executable") and not dry:
             parts = program(adapter, config[adapter]["executable"])
             if len(parts) != 1:
                 raise StopRun("Blueprint executable overrides must be native CLI paths")
             worker["_cli_executable"] = parts[0]
-        if worker["backend"] == "agy":
-            model = worker["model"]
-            if model == "default":
-                model = config["agy"].get("model")
-            elif model == "carbon":
-                model = config.get("reviewer", "carbon")
+        if adapter and worker["model"] == "default":
+            override = review_model(config, adapter) if worker.get("critic_of") else None
+            worker["model"] = override or config[adapter].get("model", "default")
+        if adapter == "agy":
+            model = worker["model"] if worker["model"] != "default" else None
+            if not model and dry:
+                continue
             if not model:
                 raise StopRun("An AGY blueprint needs a model ID or a reviewer alias")
             if not dry:
@@ -246,8 +248,6 @@ def _planned_models(plan: dict, config: dict, dry: bool) -> None:
                     available = model_ids(config)
                 model = select_model(model, available)
             worker["model"] = model
-        if worker["backend"] == "codex-exec" and worker["model"] == "default":
-            worker["model"] = config["codex"].get("model", "default")
         if worker["family"] != infer_family(worker["backend"], worker["model"]):
             raise StopRun("Model and family disagree. Review the blueprint")
 
@@ -335,7 +335,10 @@ def controlled_run(
     refs = [(a["id"], p) for a in writers for p in a["owned_paths"]]
     if max_retries:
         raise StopRun("One attempt per isolated run. Review failures before submitting a new run")
-    if not dry and any(a["backend"] != "codex-exec" for a in plan["agents"]) and not allow_external:
+    backends = {a["backend"] for a in plan["agents"]}
+    primary, _ = pair(config)
+    extra = len(backends) > 1 or (primary in ADAPTERS and backends != {ADAPTERS[primary].backend})
+    if not dry and extra and not allow_external:
         raise StopRun("Review the committed project and pass --allow-external for other providers")
     workspace = workspace.resolve(strict=True)
     assemble = (

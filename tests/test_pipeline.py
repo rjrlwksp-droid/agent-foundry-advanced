@@ -12,7 +12,7 @@ import test_candidate
 
 from agent_foundry import runner
 from agent_foundry.blueprint import normalize_blueprint
-from agent_foundry.planner import DEFAULT_BACKEND_PROFILES, _offline_decompose
+from agent_foundry.planner import _offline_decompose, configured_backends
 from agent_foundry.registry import discover_modules
 
 
@@ -24,7 +24,7 @@ class Pipeline(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         repo, log = fixture.repo, fixture.log
         values = {"default.txt": "3", "cap.txt": str(cap)}
-        profiles = [p.copy() for p in DEFAULT_BACKEND_PROFILES if p["backend"] in ("codex-exec", "agy")]
+        profiles = configured_backends({"primary": "codex", "reviewer": "carbon"})
         raw = _offline_decompose(
             "Change independent settings",
             repo,

@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from .roles import ADAPTERS, pair, review_model
 from .runtime import StopRun, child_environment, invoke, program
 
 
@@ -53,7 +54,7 @@ def select_model(wanted: str, ids: list[str]) -> str:
 
 def inventory(config: dict) -> dict:
     out = {}
-    for name in ("codex", "agy"):
+    for name in ADAPTERS:
         try:
             with tempfile.TemporaryDirectory(prefix="foundry-info-") as wd:
                 code, version, _ = invoke([*cli(name, config), "--version"], cwd=Path(wd), seconds=15)
@@ -65,7 +66,8 @@ def inventory(config: dict) -> dict:
         try:
             ids = model_ids(config)
             out["agy"]["models"] = ids
-            out["agy"]["reviewer"] = select_model(config.get("reviewer", "carbon"), ids)
+            if pair(config)[1] == "agy" and config.get("reviewer"):
+                out["agy"]["reviewer"] = select_model(review_model(config, "agy"), ids)
         except StopRun as e:
             out["agy"]["reviewer_error"] = str(e)
         except (OSError, subprocess.SubprocessError):
@@ -120,6 +122,8 @@ def ask(
     image: bool = False,
 ) -> dict:
     """One call, no automatic retry. Prompts go through stdin, not process arguments."""
+    if provider not in ADAPTERS:
+        raise StopRun("Unknown provider")
     command = cli(provider, config)
     model = model or config[provider].get("model")
     timeout = config["timeout"]

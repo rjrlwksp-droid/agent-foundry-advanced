@@ -18,6 +18,7 @@ from .evolve import analyze_run_for_evolution, apply_evolution_to_plan, render_e
 from .planner import plan_from_intent
 from .providers import inventory
 from .registry import discover_modules, promote_module
+from .roles import ADAPTERS
 from .routing import MODES, decide
 from .runtime import StopRun, json_file, load_settings, read_json
 from .tasks import run_task
@@ -36,6 +37,7 @@ def _resolve_plan_input(
     gear: str,
     owned_hints: list[str] | None,
     include_scout: bool,
+    config: dict | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     p = Path(target)
     if p.suffix.lower() == ".json" and p.is_file():
@@ -47,6 +49,7 @@ def _resolve_plan_input(
         target,
         workspace,
         use_llm=not offline,
+        config=config,
         gear=gear,
         owned_hints=owned_hints,
         include_scout=include_scout,
@@ -65,7 +68,13 @@ def cmd_plan(args: argparse.Namespace) -> int:
     ws = Path(args.workspace).resolve(strict=True)
     gear = "modular" if args.modular else ("ephemeral" if args.ephemeral else "auto")
     plan, _ = plan_from_intent(
-        args.intent, ws, use_llm=False, gear=gear, owned_hints=args.owned, include_scout=args.with_scout
+        args.intent,
+        ws,
+        use_llm=False,
+        gear=gear,
+        owned_hints=args.owned,
+        include_scout=args.with_scout,
+        config=load_settings(args.config, primary=args.primary),
     )
     audit = check_plan_ready(plan)
     if audit["gate_passed"] and args.out:
@@ -127,7 +136,7 @@ def preview(request: str, args: argparse.Namespace) -> int:
 
 
 def direct(request: str, args: argparse.Namespace, *, dry: bool) -> int:
-    config = load_settings(args.config)
+    config = load_settings(args.config, primary=args.primary)
     if request == "-":
         request = sys.stdin.read(1000001)
         if len(request) > 1000000:
@@ -171,20 +180,22 @@ def cmd_run(args: argparse.Namespace) -> int:
         or args.mode != "auto"
     ):
         raise StopRun("Set ownership, models and context in the blueprint")
-    if plan_file and (args.owned or args.with_scout):
-        raise StopRun("Use the blueprint as written or plan a new one with --owned")
+    if plan_file and (args.owned or args.with_scout or args.primary):
+        raise StopRun("A saved blueprint declares its own tools. To change them, generate a new plan")
+    config = load_settings(args.config, primary=args.primary)
     ws = Path(args.workspace).resolve(strict=True)
     plan, _ = _resolve_plan_input(
         args.target,
         ws,
         offline=True,
+        config=config,
         gear="ephemeral",
         owned_hints=args.owned,
         include_scout=args.with_scout,
     )
     result = controlled_run(
         plan,
-        load_settings(args.config),
+        config,
         ws,
         location=args.run_dir,
         policy=args.policy,
@@ -198,9 +209,11 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_doctor(args):
-    result = inventory(load_settings(args.config))
+    config = load_settings(args.config, primary=args.primary)
+    result = inventory(config)
     emit(result)
-    return 0 if result["codex"]["installed"] else 1
+    required = [config["primary"]] if config.get("primary") else ADAPTERS
+    return 0 if any(result[name]["installed"] for name in required) else 1
 
 
 def cmd_quota(args):
@@ -265,6 +278,7 @@ def common(p, config=True):
 
 def options(p):
     common(p)
+    add_primary(p)
     p.add_argument("--mode", choices=MODES, default="auto")
     p.add_argument("--count", type=int, help="Number of independent images")
     p.add_argument("--items", help="JSON array of per-image briefs")
@@ -274,14 +288,20 @@ def options(p):
         default="prompt",
         help="Choose whether both readers may see the clean, committed snapshot",
     )
-    p.add_argument("--review-model", help="Exact AGY model or family alias for review")
-    p.add_argument("--write", action="store_true", help="Allow direct Codex edits for a solo text request")
+    p.add_argument("--review-model", help="Model to request from the independent reviewer")
+    p.add_argument("--write", action="store_true", help="Allow workspace edits by one selected tool")
+
+
+def add_primary(p):
+    p.add_argument(
+        "--primary", choices=sorted(ADAPTERS), help="Tool to use for solo work and the first role in a pair"
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="afa",
-        description="Agent Foundry Advanced · Codex first, optional parallel readers and isolated code candidates",
+        description="Choose how to split a task and verify the combined changes before applying a patch.",
     )
     p.add_argument("--version", action="version", version="%(prog)s " + __version__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -290,8 +310,9 @@ def build_parser() -> argparse.ArgumentParser:
     options(r)
     r.set_defaults(func=lambda args: preview(args.intent, args))
 
-    d = sub.add_parser("doctor", help="Check official CLI availability and the AGY model catalog")
+    d = sub.add_parser("doctor", help="Check installed tools and their reported capabilities")
     common(d)
+    add_primary(d)
     d.set_defaults(func=cmd_doctor)
 
     q = sub.add_parser("quota", help="Read limits, serve a local dashboard, or open the desktop widget")
@@ -308,6 +329,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     l = sub.add_parser("plan", help="Preview a prompt, or prepare an offline blueprint with --owned")
     common(l)
+    add_primary(l)
     l.add_argument("intent")
     l.add_argument("--workspace", default=".")
     l.add_argument("--out", help="Write a new JSON blueprint")
