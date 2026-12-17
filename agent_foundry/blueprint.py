@@ -116,23 +116,27 @@ def normalize_blueprint(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
         principles = []
         for p in sk.get("principles", []):
             if isinstance(p, dict) and str(p.get("rule", "")).strip():
-                principles.append({
-                    "rule": str(p.get("rule", "")).strip(),
-                    "why": str(p.get("why", "")).strip(),
-                })
+                principles.append(
+                    {
+                        "rule": str(p.get("rule", "")).strip(),
+                        "why": str(p.get("why", "")).strip(),
+                    }
+                )
         steps = [str(s).strip() for s in sk.get("steps", []) if str(s).strip()]
         references = [str(r).strip() for r in sk.get("references", []) if str(r).strip()]
-        skills.append({
-            "id": sid,
-            "description": desc,
-            "triggers": {
-                "should_trigger": should_trigger,
-                "near_miss_do_not_trigger": near_miss,
-            },
-            "principles": principles,
-            "steps": steps,
-            "references": references,
-        })
+        skills.append(
+            {
+                "id": sid,
+                "description": desc,
+                "triggers": {
+                    "should_trigger": should_trigger,
+                    "near_miss_do_not_trigger": near_miss,
+                },
+                "principles": principles,
+                "steps": steps,
+                "references": references,
+            }
+        )
 
     # Validate agents (Who)
     raw_agents = raw.get("agents", [])
@@ -191,40 +195,42 @@ def normalize_blueprint(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
         if critic_of is not None:
             critic_of = str(critic_of).strip() or None
 
-        agents.append({
-            "id": aid,
-            "role_title": str(ag.get("role_title", aid)).strip() or aid,
-            "summary": str(ag.get("summary", "")).strip(),
-            "archetype": archetype,
-            "kind": kind,
-            "backend": backend,
-            "model": model,
-            "family": family,
-            "effort": effort,
-            "mode": mode,
-            "owned_paths": owned_paths,
-            "skill_ids": ag_skills,
-            "io_contract": {
-                "input_schema": str(io_contract.get("input_schema", "")).strip(),
-                "output_schema": str(io_contract.get("output_schema", "")).strip(),
-                "artifact_pattern": str(io_contract.get("artifact_pattern", "")).strip(),
-            },
-            "bounds": {
-                "timeout_sec": bounds.get("timeout_sec"),
-                "max_steps": bounds.get("max_steps"),
-                "max_budget_usd": bounds.get("max_budget_usd"),
-                "forbidden_actions": [
-                    str(x).strip() for x in bounds.get("forbidden_actions", []) if str(x).strip()
-                ],
-            },
-            "observability": {
-                "log_path": str(observability.get("log_path", "")).strip(),
-                "recovery_policy": str(observability.get("recovery_policy", "")).strip(),
-            },
-            "verification_commands": verif_cmds,
-            "critic_of": critic_of,
-            "has_unit_test": bool(ag.get("has_unit_test", False)),
-        })
+        agents.append(
+            {
+                "id": aid,
+                "role_title": str(ag.get("role_title", aid)).strip() or aid,
+                "summary": str(ag.get("summary", "")).strip(),
+                "archetype": archetype,
+                "kind": kind,
+                "backend": backend,
+                "model": model,
+                "family": family,
+                "effort": effort,
+                "mode": mode,
+                "owned_paths": owned_paths,
+                "skill_ids": ag_skills,
+                "io_contract": {
+                    "input_schema": str(io_contract.get("input_schema", "")).strip(),
+                    "output_schema": str(io_contract.get("output_schema", "")).strip(),
+                    "artifact_pattern": str(io_contract.get("artifact_pattern", "")).strip(),
+                },
+                "bounds": {
+                    "timeout_sec": bounds.get("timeout_sec"),
+                    "max_steps": bounds.get("max_steps"),
+                    "max_budget_usd": bounds.get("max_budget_usd"),
+                    "forbidden_actions": [
+                        str(x).strip() for x in bounds.get("forbidden_actions", []) if str(x).strip()
+                    ],
+                },
+                "observability": {
+                    "log_path": str(observability.get("log_path", "")).strip(),
+                    "recovery_policy": str(observability.get("recovery_policy", "")).strip(),
+                },
+                "verification_commands": verif_cmds,
+                "critic_of": critic_of,
+                "has_unit_test": bool(ag.get("has_unit_test", False)),
+            }
+        )
 
     # Validate critic_of references
     for ag in agents:
@@ -233,9 +239,19 @@ def normalize_blueprint(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
 
     # Validate stages
     raw_stages = raw.get("stages", [])
+    if "stages" in raw and not raw_stages:
+        errors.append("stages must not be empty when specified.")
     if not isinstance(raw_stages, list) or not raw_stages:
         # Auto-derive single stage if omitted
-        raw_stages = [{"id": "stage-01", "name": "Default Stage", "execution_mode": execution_mode, "parallel": False, "agent_ids": [a["id"] for a in agents]}]
+        raw_stages = [
+            {
+                "id": "stage-01",
+                "name": "Default Stage",
+                "execution_mode": execution_mode,
+                "parallel": False,
+                "agent_ids": [a["id"] for a in agents],
+            }
+        ]
     stages: list[dict[str, Any]] = []
     for idx, st in enumerate(raw_stages):
         if not isinstance(st, dict):
@@ -246,13 +262,15 @@ def normalize_blueprint(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
         for aid in st_agents:
             if aid not in agent_ids:
                 errors.append(f"stage {st_id}: references unknown agent {aid!r}.")
-        stages.append({
-            "id": st_id,
-            "name": str(st.get("name", st_id)).strip(),
-            "execution_mode": str(st.get("execution_mode", execution_mode)).strip(),
-            "parallel": bool(st.get("parallel", len(st_agents) > 1)),
-            "agent_ids": st_agents,
-        })
+        stages.append(
+            {
+                "id": st_id,
+                "name": str(st.get("name", st_id)).strip(),
+                "execution_mode": str(st.get("execution_mode", execution_mode)).strip(),
+                "parallel": bool(st.get("parallel", len(st_agents) > 1)),
+                "agent_ids": st_agents,
+            }
+        )
 
     # Normalize evolution history
     evo_raw = raw.get("evolution_history", [])
@@ -261,15 +279,17 @@ def normalize_blueprint(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
         for item in evo_raw:
             if not isinstance(item, dict):
                 continue
-            evolution_history.append({
-                "date": str(item.get("date", "")).strip(),
-                "target": str(item.get("target", "")).strip(),
-                "feedback": str(item.get("feedback", "")).strip(),
-                "generalized_principle": str(item.get("generalized_principle", "")).strip(),
-                "why": str(item.get("why", "")).strip(),
-                "score_before": item.get("score_before"),
-                "score_after": item.get("score_after"),
-            })
+            evolution_history.append(
+                {
+                    "date": str(item.get("date", "")).strip(),
+                    "target": str(item.get("target", "")).strip(),
+                    "feedback": str(item.get("feedback", "")).strip(),
+                    "generalized_principle": str(item.get("generalized_principle", "")).strip(),
+                    "why": str(item.get("why", "")).strip(),
+                    "score_before": item.get("score_before"),
+                    "score_after": item.get("score_after"),
+                }
+            )
 
     normalized = {
         "schema_version": "0.1.0",
@@ -291,7 +311,9 @@ def normalize_blueprint(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
     return normalized, errors
 
 
-def load_and_validate_blueprint(path: str | Path, *, strict: bool = True) -> tuple[dict[str, Any], list[str]]:
+def load_and_validate_blueprint(
+    path: str | Path, *, strict: bool = True
+) -> tuple[dict[str, Any], list[str]]:
     bp_path = Path(path)
     try:
         raw = json.loads(bp_path.read_text(encoding="utf-8"))
@@ -358,7 +380,7 @@ def make_starter_blueprint(project_name: str = "sample-agent-team") -> dict[str,
                 "archetype": "pipeline-operator",
                 "kind": "active-subagent",
                 "backend": "codex-exec",
-                "model": "gpt-6.2-sol",
+                "model": "default",
                 "family": "openai",
                 "effort": "high",
                 "mode": "write",
@@ -390,7 +412,7 @@ def make_starter_blueprint(project_name: str = "sample-agent-team") -> dict[str,
                 "archetype": "harness-architect",
                 "kind": "active-subagent",
                 "backend": "claude",
-                "model": "opus",
+                "model": "default",
                 "family": "anthropic",
                 "effort": "high",
                 "mode": "read-only",

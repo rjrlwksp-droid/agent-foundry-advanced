@@ -1,0 +1,6 @@
+{
+  "scope": ["src"],
+  "checks": [
+    ["python", "-I", "-c", "import unittest, sys; suite = unittest.defaultTestLoader.discover('tests'); sys.exit(0 if suite.countTestCases() and unittest.TextTestRunner().run(suite).wasSuccessful() else 1)"]
+  ]
+}

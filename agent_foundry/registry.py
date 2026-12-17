@@ -7,9 +7,11 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-DEFAULT_LIBRARY_ROOT = Path(__file__).resolve().parent.parent / "modules"
+DEFAULT_LIBRARY_ROOT = Path(__file__).resolve().parent / "modules"
+if not DEFAULT_LIBRARY_ROOT.is_dir():
+    DEFAULT_LIBRARY_ROOT = Path(__file__).resolve().parent.parent / "modules"
 
-FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.S)
+FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 
 
 def _parse_frontmatter(text: str) -> dict[str, str]:
@@ -36,26 +38,30 @@ def _scan_dir(base_dir: Path, source_label: str) -> tuple[list[dict[str, Any]], 
                 continue
             txt = p.read_text(encoding="utf-8", errors="ignore")
             fm = _parse_frontmatter(txt)
-            agents.append({
-                "id": fm.get("name") or p.stem,
-                "description": fm.get("description", ""),
-                "model": fm.get("model", ""),
-                "tools": fm.get("tools", ""),
-                "source": source_label,
-                "path": str(p),
-            })
+            agents.append(
+                {
+                    "id": fm.get("name") or p.stem,
+                    "description": fm.get("description", ""),
+                    "model": fm.get("model", ""),
+                    "tools": fm.get("tools", ""),
+                    "source": source_label,
+                    "path": str(p),
+                }
+            )
 
     skills_dir = base_dir / "skills"
     if skills_dir.is_dir():
         for p in sorted(skills_dir.glob("*/SKILL.md")):
             txt = p.read_text(encoding="utf-8", errors="ignore")
             fm = _parse_frontmatter(txt)
-            skills.append({
-                "id": fm.get("name") or p.parent.name,
-                "description": fm.get("description", ""),
-                "source": source_label,
-                "path": str(p),
-            })
+            skills.append(
+                {
+                    "id": fm.get("name") or p.parent.name,
+                    "description": fm.get("description", ""),
+                    "source": source_label,
+                    "path": str(p),
+                }
+            )
 
     return agents, skills
 
@@ -113,7 +119,9 @@ def match_reusable_skill(
     return "repo-scout", "create"
 
 
-def resolve_skill_file(skill_id: str, workspace_root: str | Path, library_root: str | Path | None = None) -> Path | None:
+def resolve_skill_file(
+    skill_id: str, workspace_root: str | Path, library_root: str | Path | None = None
+) -> Path | None:
     """Locate the SKILL.md file for a skill in workspace or shared library."""
     ws_file = Path(workspace_root) / ".claude" / "skills" / skill_id / "SKILL.md"
     if ws_file.exists():
@@ -134,12 +142,16 @@ def promote_module(
     """Promote a workspace agent or skill into the shared library so other projects can reuse it."""
     ws = Path(workspace_root)
     lib = Path(library_root) if library_root else DEFAULT_LIBRARY_ROOT
+    if not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", module_id):
+        raise ValueError("Invalid module name")
     if kind == "agent":
         src = ws / ".claude" / "agents" / f"{module_id}.md"
         if not src.exists():
             raise FileNotFoundError(f"Workspace agent not found: {src}")
         dst = lib / "agents" / f"{module_id}.md"
         dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists() or dst.is_symlink():
+            raise FileExistsError("A module with this name already exists")
         shutil.copy2(src, dst)
         return dst
     if kind == "skill":
@@ -147,8 +159,8 @@ def promote_module(
         if not (src_dir / "SKILL.md").exists():
             raise FileNotFoundError(f"Workspace skill not found: {src_dir / 'SKILL.md'}")
         dst_dir = lib / "skills" / module_id
-        if dst_dir.exists():
-            shutil.rmtree(dst_dir)
+        if dst_dir.exists() or dst_dir.is_symlink():
+            raise FileExistsError("A module with this name already exists")
         dst_dir.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(src_dir, dst_dir)
         return dst_dir / "SKILL.md"

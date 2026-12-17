@@ -8,6 +8,15 @@ dist/
 build/
 _workspace/
 .DS_Store
+.ruff_cache/
+.env
+.env.*
+!.env.example
+*.local.json
+run_summary.json
+receipt.json
+*.jsonl
+*.log
 
 # Local scan snapshots & raw patches (keep locally, never commit)
 benchmarks/**/before/

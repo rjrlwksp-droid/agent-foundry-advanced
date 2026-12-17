@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,6 +28,9 @@ cmd = sys.argv[1]
 if cmd == "run":
     p = argparse.ArgumentParser()
     p.add_argument("--backend")
+    p.add_argument("--no-sync-env", action="store_true", required=True)
+    p.add_argument("--no-fallback", action="store_true", required=True)
+    p.add_argument("--billing", choices=["subscription-only"], required=True)
     p.add_argument("--model", default="")
     p.add_argument("--effort", default="high")
     p.add_argument("--mode")
@@ -71,7 +73,7 @@ if cmd == "run":
             "status": "completed",
             "mode": "read-only",
             "backend": args.backend,
-            "model_family": "anthropic",
+            "model_family": "google" if args.backend == "agy" else "anthropic",
             "critic_of": [{"report": str(Path(args.critic_of) / "report.json")}],
             "observed_files": list(brep["applied_files"]),
             "structured_output": {
@@ -96,6 +98,7 @@ if cmd == "gate":
     p = argparse.ArgumentParser()
     p.add_argument("--builder")
     p.add_argument("--critic")
+    p.add_argument("--require-observed-coverage", action="store_true", required=True)
     args = p.parse_args(sys.argv[2:])
     crep = json.loads((Path(args.critic) / "report.json").read_text(encoding="utf-8"))
     verdict = crep["structured_output"]["verdict"]
@@ -105,12 +108,12 @@ if cmd == "gate":
 
 
 class TestAgentFoundryCore(unittest.TestCase):
-    def test_web_dashboard_artifacts_removed(self) -> None:
+    def test_read_only_dashboard_replaces_legacy_artifacts(self) -> None:
         pkg = REPO_ROOT / "agent_foundry"
         self.assertFalse((pkg / "atlas_renderer.py").exists())
         self.assertFalse((pkg / "nda.py").exists())
         self.assertFalse((pkg / "verify_gate.py").exists())
-        self.assertFalse((REPO_ROOT / "dist").exists())
+        self.assertTrue((pkg / "web" / "index.html").is_file())
 
     def test_broken_plan_blocked_before_spawn(self) -> None:
         plan, _ = load_and_validate_blueprint(BROKEN_PLAN, strict=False)

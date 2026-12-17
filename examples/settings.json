@@ -1,0 +1,15 @@
+{
+  "codex": {},
+  "agy": {},
+  "reviewer": "carbon",
+  "image_threshold": 4,
+  "max_images": 32,
+  "max_workers": 4,
+  "timeout": 360,
+  "billing": "subscription-only",
+  "poll_seconds": 60,
+  "profiles": [
+    { "label": "Codex", "kind": "codex" },
+    { "label": "Antigravity", "kind": "agy" }
+  ]
+}

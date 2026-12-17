@@ -1,20 +1,48 @@
-# agent-foundry 설계서
+# How work is divided and checked
 
-## 무엇을 해결하는 도구인가
+[Home](README.md) · [Commands](docs/commands.md) · [Tests](docs/testing.md)
 
-원하는 작업을 말로 던지면 에이전트들을 역할별로 깔끔하게 나누고, 기존에 만들어 둔 에이전트·스킬 모듈은 재사용하면서 부족한 것만 규격에 맞게 생성한 뒤, 스폰 전에 설계 실수를 걸러내고 실제로 멀티모델 격리 스폰과 교차 검증까지 끝내는 실행 도구다.
+Agent Foundry Advanced keeps one scheduler. The planner and staged runner descend from [Dominic-DK's Agent Foundry](https://github.com/Dominic-DK/agent-foundry). Agent Assemble contributed design ideas for isolating writers, identifying exact changes, stopping on incomplete evidence and issuing a short receipt. The final combined tree check is an additional control in this fork.
 
-## 네 가지 핵심 구성
+## Three independent paths
 
-1. **모듈 재사용과 분리 (`registry.py`, `compiler.py`)**: `revfactory/harness`의 Who(에이전트)와 How(스킬) 분리 원칙과 `harnist`의 모듈 패키징 감각을 결합한다. 새 에이전트나 스킬을 찍어내기 전에 대상 폴더와 공용 `modules/` 보관소를 먼저 훑어 재사용 가능한 블록은 그대로 연결하고, 단발 작업(`ephemeral`)은 파일을 남기지 않고 바로 실행만 하며 반복해서 쓸 팀(`modular`)만 `.claude/` 모듈로 저장한다.
-2. **의도 기반 팀 분해 (`planner.py`)**: 사용자가 수동으로 JSON을 짜지 않아도 자연어 의도와 작업 폴더의 실제 파일 목록, 현재 머신에서 로그인되어 쓸 수 있는 구독 백엔드(`codex-exec`, `claude`, `agy`)를 보고 에이전트 역할, 배타적 파일 소유 경로, 타 패밀리 비평가를 자동 설계한다. 오프라인 패턴 분해와 `assemble.py call` 기반 LLM 자동 분해를 모두 지원한다.
-3. **스폰 전 사전 검문 (`doctor_gate.py`)**: `agent-doctor` 기준을 스폰 전 문지기로 앞세운다. 병렬 쓰기 워커가 같은 경로나 상하위 경로를 동시에 건드리는 충돌, 빌더와 같은 모델 패밀리가 셀프 리뷰하는 맹점, 입출력 계약·타임아웃·검증 명령 누락을 스폰 전에 차단한다.
-4. **실제 스폰과 재수정 루프 (`runner.py`, `visualizer.py`)**: `llm-assemble`의 `assemble.py run`과 `assemble.py gate`를 파이썬이 직접 호출해 스테이지별로 순차·병렬 스폰한다. 연결된 스킬 문서(`SKILL.md`)를 `--context-file`로 실제 주입하고, 교차 비평 게이트에서 결함이 나오면 지적 사항을 빌더 패킷에 붙여 자동으로 재수정을 스폰한 뒤 게이트를 다시 통과시킨다. 진행 구조는 터미널 트리 구조도와 선택적 Mermaid 다이어그램으로 간결하게 보여 준다.
+| Path | Owner | Where output goes |
+| --- | --- | --- |
+| Prompt | Local router and official CLI adapters | One answer, two independent reports or numbered images |
+| Scoped code | Foundry stages with an isolated integration controller | Private Git candidate, report, checks and a patch |
+| Quota | Read-only monitor | Terminal, loopback dashboard or Tk widget |
 
-## CLI 명령 5종
+There is no quota edge back into execution. A missing model, timeout, denial or exhausted window cannot silently redirect the task. Built-in language routing is deterministic. It does not automatically intercept ordinary Codex chats.
 
-- `plan "<의도>" --workspace <폴더>`: 의도를 분석해 팀 구성안과 터미널 구조도를 만든다.
-- `check <plan.json>`: 스폰 전에 `agent-doctor` 기준으로 경로 충돌·자가 비평·계약 누락을 검문한다.
-- `materialize <plan.json> --workspace <폴더>`: 재사용 가치가 있는 팀을 `.claude/agents`, `.claude/skills`, `harness.module.json`으로 설치한다.
-- `run "<의도 또는 plan.json>" --workspace <폴더>`: 의도 분해, 검문, 실제 멀티모델 격리 스폰, 교차 비평, 자동 재수정, 완료 게이트까지 한 번에 실행한다.
-- `status --workspace <폴더>`: 현재 폴더에 설치된 에이전트·스킬 모듈과 실행 원장 기반 건강 상태를 터미널 구조도로 보여 준다.
+## Why the combined tree matters
+
+A small project has two files. `default.txt` holds a default value, and `cap.txt` sets its maximum. The starting state satisfies `1 ≤ 4`.
+
+| State | Default | Cap | Expected |
+| --- | ---: | ---: | --- |
+| Worker A alone | 3 | 4 | Pass |
+| Worker B alone | 1 | 2 | Pass |
+| Both changes | 3 | 2 | Fail |
+| Compatible pair | 3 | 3 | Pass |
+
+Disjoint file names prevent a text conflict. They cannot prove this application invariant. [The isolation tests](tests/test_isolation.py) use real temporary Git repositories and synthetic worker responses to reproduce both outcomes. The required comparison runs against the actual combined bytes. A failed comparison blocks patch export even when both critics approve.
+
+## The integration sequence
+
+1. **Validate the blueprint.** Require one assignment per worker, disjoint write paths across all stages, bounded actions and a later read-only critic from a different family for every writer. Check normalised Unicode and case-insensitive path aliases. Reject path traversal, Windows aliases, Git metadata and environment-file names.
+2. **Pin inputs.** Require a clean source branch. Record the branch, commit, source root and external policy. Create a fresh results directory outside the source. A candidate clone has its own objects, no remote and no untracked dependencies.
+3. **Dispatch.** Each worker sees a separate snapshot of the same stage input. The upstream execution adapter gets one attempt, a pinned backend, `--no-fallback` and `--no-sync-env`. Commands are passed as argument lists without an interpolating shell. The isolated CLI path disables nested retries.
+4. **Integrate serially.** Compare the worker report to real Git changes, ownership, staged bytes and modes. One controller applies accepted files to the *private candidate*. The original source and index are never the integration target. Read-only workers cannot contribute files.
+5. **Review the combined state.** Critics run only after all writers. Require a matching builder report and a completed independent critic. The llm-assemble gate must report observed coverage for every changed path. Self-reported coverage alone is insufficient. A missing report, invalid result, wrong model family or unreviewed file stops the run.
+6. **Run required checks.** Match the commits, named branches and run identity again. The source must be an ancestor of the candidate. `git merge-tree --write-tree` must agree with the candidate tree. Export exact Git blobs into a clean temporary directory and run the trusted argument lists sequentially. There is no checkout hook or export-ignore filtering. Any nonzero exit or timeout stops verification.
+7. **Record and export.** Recheck for drift, verify that Git can apply the binary patch without applying it, and write `receipt.json`. A passing run includes tree and commit IDs plus SHA-256 digests for the policy, summary and patch. `afa verify` repeats the checks and compares the export with the candidate. Application remains a human decision.
+
+## Trust boundary and known limits
+
+This workflow reduces accidental overlap and stale results. A clone or a temporary directory does not isolate a hostile process from the host operating system. Use trusted inputs and a disposable OS environment for untrusted code. A policy is executable code. Keep it outside the repository, review its arguments and use trusted executable paths. The controller does not take test commands from a worker reply. A badly chosen test can still pass for the wrong reason.
+
+The snapshot includes every regular tracked file, even files marked `export-ignore`. Committed secrets can occur in arbitrary file names. Review first. Symbolic links, submodules, ambiguous paths, environment files and some Git filters are unsupported. Snapshot import reads tracked data into memory, so large repositories and binary collections can be expensive. The integration workflow is intended for a clean named branch and a fast-forward candidate. Merge conflicts and drifting branches require replanning.
+
+Reports, logs and patches are local evidence. They are neither signed attestations nor a backup of the user's conversations. Protect the run directory against modification. A final check cannot keep a separate application or user from editing the source afterward.
+
+The upstream low-level Python runner and legacy script renderer remain available for compatibility. They do not enforce the high-level controller's source checks by themselves. Use `afa run` for guarded execution and `afa verify` before applying a patch. Historical upstream benchmarks in `benchmarks/` describe the earlier implementation. They make no performance claim about this release.

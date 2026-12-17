@@ -17,7 +17,7 @@ from agent_foundry.planner import plan_from_intent
 from agent_foundry.runner import execute_plan
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MOCK_ASSEMBLE = r'''import json, sys
+MOCK_ASSEMBLE = r"""import json, sys
 from pathlib import Path
 cmd = sys.argv[1]
 if cmd == "run":
@@ -30,7 +30,7 @@ if cmd == "run":
     raise SystemExit(0)
 if cmd == "gate":
     print(json.dumps({"gate":"pass"})); raise SystemExit(0)
-'''
+"""
 
 
 class TestEvolveAndTelemetry(unittest.TestCase):
@@ -41,8 +41,9 @@ class TestEvolveAndTelemetry(unittest.TestCase):
             ws.mkdir()
             mock = root / "assemble.py"
             mock.write_text(MOCK_ASSEMBLE, encoding="utf-8")
-            plan, _ = plan_from_intent("one file implementation", ws, use_llm=False,
-                                       gear="ephemeral", owned_hints=["result.txt"])
+            plan, _ = plan_from_intent(
+                "one file implementation", ws, use_llm=False, gear="ephemeral", owned_hints=["result.txt"]
+            )
             summary = execute_plan(plan, ws, root / "run", assemble_script=mock)
             self.assertTrue(summary["trace_id"])
             audit_path = root / "run" / "audit.log"
@@ -56,15 +57,24 @@ class TestEvolveAndTelemetry(unittest.TestCase):
             root = Path(temp)
             (root / "runs" / "critic").mkdir(parents=True)
             (root / "runs" / "critic_retry1").mkdir(parents=True)
-            summary = {"status": "failed", "trace_id": "trace-1",
-                       "executions": [{"attempt": 0}, {"attempt": 1}],
-                       "gates": [{"builder": "builder", "critic": "critic", "attempts": 2, "passed": False}]}
+            summary = {
+                "status": "failed",
+                "trace_id": "trace-1",
+                "executions": [{"attempt": 0}, {"attempt": 1}],
+                "gates": [{"builder": "builder", "critic": "critic", "attempts": 2, "passed": False}],
+            }
             (root / "run_summary.json").write_text(json.dumps(summary), encoding="utf-8")
-            finding = {"severity": "major", "category": "verification", "file": "src.py",
-                       "evidence": "missing boundary check", "fix": "add boundary test"}
+            finding = {
+                "severity": "major",
+                "category": "verification",
+                "file": "src.py",
+                "evidence": "missing boundary check",
+                "fix": "add boundary test",
+            }
             for folder in ("critic", "critic_retry1"):
                 (root / "runs" / folder / "report.json").write_text(
-                    json.dumps({"structured_output": {"findings": [finding]}}), encoding="utf-8")
+                    json.dumps({"structured_output": {"findings": [finding]}}), encoding="utf-8"
+                )
             (root / "runs" / "broken").mkdir()
             (root / "runs" / "broken" / "report.json").write_text("{broken", encoding="utf-8")
 
@@ -93,12 +103,19 @@ class TestEvolveAndTelemetry(unittest.TestCase):
             run = root / "run"
             (run / "runs" / "critic-a").mkdir(parents=True)
             (run / "runs" / "critic-b").mkdir(parents=True)
-            (run / "run_summary.json").write_text(json.dumps({"status": "passed", "executions": [], "gates": []}), encoding="utf-8")
-            repeated = {"severity": "major", "category": "verification", "file": "src.py",
-                        "evidence": "boundary check missing"}
+            (run / "run_summary.json").write_text(
+                json.dumps({"status": "passed", "executions": [], "gates": []}), encoding="utf-8"
+            )
+            repeated = {
+                "severity": "major",
+                "category": "verification",
+                "file": "src.py",
+                "evidence": "boundary check missing",
+            }
             for folder in ("critic-a", "critic-b"):
                 (run / "runs" / folder / "report.json").write_text(
-                    json.dumps({"structured_output": {"findings": [repeated]}}), encoding="utf-8")
+                    json.dumps({"structured_output": {"findings": [repeated]}}), encoding="utf-8"
+                )
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 self.assertEqual(main(["evolve", str(run), "--json"]), 0)
@@ -109,8 +126,12 @@ class TestEvolveAndTelemetry(unittest.TestCase):
             plan_path = root / "plan.json"
             plan_path.write_text("{}", encoding="utf-8")
             report_path = root / "evolution.json"
-            self.assertEqual(main(["evolve", str(run), "--apply-to", str(plan_path),
-                                   "--out", str(report_path), "--json"]), 0)
+            self.assertEqual(
+                main(
+                    ["evolve", str(run), "--apply-to", str(plan_path), "--out", str(report_path), "--json"]
+                ),
+                0,
+            )
             applied = json.loads(report_path.read_text(encoding="utf-8"))
             self.assertEqual(applied["applied_proposals"], 1)
             self.assertEqual(len(json.loads(plan_path.read_text(encoding="utf-8"))["evolution_history"]), 1)

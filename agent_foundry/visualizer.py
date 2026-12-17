@@ -47,10 +47,16 @@ def render_plan_tree(plan: dict[str, Any], audit: dict[str, Any]) -> str:
     )
 
     if not audit.get("gate_passed"):
+        for reason in inv.get("schedule_errors", []):
+            lines.append(f"    [차단] {reason}")
         for col in inv.get("ownership_collisions", []):
-            lines.append(f"    [차단] 경로 충돌: {col['agent_a']}({col['path_a']}) <-> {col['agent_b']}({col['path_b']})")
+            lines.append(
+                f"    [차단] 경로 충돌: {col['agent_a']}({col['path_a']}) <-> {col['agent_b']}({col['path_b']})"
+            )
         for sf in inv.get("same_family_critics", []):
-            lines.append(f"    [차단] 자가 비평: {sf['critic_id']}({sf['critic_family']}) -> {sf['target_id']}({sf['target_family']})")
+            lines.append(
+                f"    [차단] 자가 비평: {sf['critic_id']}({sf['critic_family']}) -> {sf['target_id']}({sf['target_family']})"
+            )
         for ag in audit.get("agents", []):
             for w in ag.get("doctor_warnings", []):
                 lines.append(f"    [경고] {ag['agent_id']}: {w}")
@@ -59,7 +65,7 @@ def render_plan_tree(plan: dict[str, Any], audit: dict[str, Any]) -> str:
 
 def render_plan_mermaid(plan: dict[str, Any]) -> str:
     """Render a compact Mermaid flowchart for pasting into README or wiki docs."""
-    agents_by_id = {a["id"]: a for a in plan["agents"]}
+    {a["id"]: a for a in plan["agents"]}
     lines = ["```mermaid", "flowchart LR", f'  ORCH["Orchestrator ({plan["project_slug"]})"]']
     for ag in plan["agents"]:
         aid = ag["id"].replace("-", "_")
@@ -67,7 +73,7 @@ def render_plan_mermaid(plan: dict[str, Any]) -> str:
         lines.append(f'  {aid}["{label}"]')
     if plan["stages"]:
         for aid in plan["stages"][0].get("agent_ids", []):
-            lines.append(f'  ORCH --> {aid.replace("-", "_")}')
+            lines.append(f"  ORCH --> {aid.replace('-', '_')}")
     for ag in plan["agents"]:
         if ag.get("critic_of"):
             src = ag["critic_of"].replace("-", "_")
@@ -105,7 +111,9 @@ def render_workspace_status(
     ws_skills = [s for s in discovered["skills"] if s["source"] == "workspace"]
     lib_skills = [s for s in discovered["skills"] if s["source"] == "library"]
     lines.append(f"  설치된 스킬: {len(ws_skills)}개 ({', '.join(s['id'] for s in ws_skills) or '없음'})")
-    lines.append(f"  재사용 가능 공용 스킬: {len(lib_skills)}개 ({', '.join(s['id'] for s in lib_skills) or '없음'})")
+    lines.append(
+        f"  재사용 가능 공용 스킬: {len(lib_skills)}개 ({', '.join(s['id'] for s in lib_skills) or '없음'})"
+    )
     if not inspected_agents:
         lines.append("  설치된 에이전트: 없음 (단발 작업은 파일 박제 없이 바로 run 가능)")
     else:

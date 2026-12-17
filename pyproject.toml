@@ -3,12 +3,32 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-foundry"
-version = "0.1.0"
-description = "Unified deterministic compiler, health gate, multi-model spawn bridge, and offline atlas for AI agent harnesses."
+name = "agent-foundry-advanced"
+version = "0.2.0"
+description = "Codex-first orchestration, independent review, isolated candidate checks and a local quota monitor."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = []
 
 [project.scripts]
+afa = "agent_foundry.cli:main"
 agent-foundry = "agent_foundry.cli:main"
+
+[project.urls]
+Source = "https://github.com/rjrlwksp-droid/agent-foundry-advanced"
+Upstream = "https://github.com/Dominic-DK/agent-foundry"
+
+[tool.setuptools]
+include-package-data = false
+packages = ["agent_foundry", "agent_foundry.modules"]
+
+[tool.setuptools.package-dir]
+"agent_foundry.modules" = "modules"
+
+[tool.setuptools.package-data]
+"agent_foundry" = ["web/*.css", "web/*.js", "web/*.html"]
+"agent_foundry.modules" = ["skills/*/SKILL.md"]
+
+[tool.ruff]
+line-length = 108
+target-version = "py310"

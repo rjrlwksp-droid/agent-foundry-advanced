@@ -1,25 +1,29 @@
-"""Streamlined 5-command CLI for agent-foundry: plan, check, materialize, run, status."""
+"""Agent Foundry Advanced CLI. Preview routes offline and opt into additional providers."""
 
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import json
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .blueprint import BlueprintValidationError, load_and_validate_blueprint
+from .candidate import controlled_run, verify_run
 from .compiler import materialize_modules
 from .doctor_gate import check_plan_ready, inspect_workspace_agents
 from .evolve import analyze_run_for_evolution, apply_evolution_to_plan, render_evolution_md
 from .planner import plan_from_intent
+from .providers import inventory
 from .registry import discover_modules, promote_module
-from .runner import execute_plan
+from .routing import MODES, decide
+from .runtime import StopRun, json_file, load_settings, read_json
+from .tasks import run_task
 from .visualizer import (
     render_plan_mermaid,
     render_plan_tree,
-    render_run_summary,
     render_workspace_status,
 )
 
@@ -34,9 +38,11 @@ def _resolve_plan_input(
     include_scout: bool,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     p = Path(target)
-    if p.exists() and p.is_file() and p.suffix.lower() == ".json":
+    if p.suffix.lower() == ".json" and p.is_file():
         plan, _ = load_and_validate_blueprint(p, strict=True)
         return plan, {"planner_mode": "file", "source": str(p)}
+    if p.suffix.lower() == ".json":
+        raise FileNotFoundError(f"Blueprint not found: {p}")
     return plan_from_intent(
         target,
         workspace,
@@ -47,29 +53,33 @@ def _resolve_plan_input(
     )
 
 
+def emit(value: dict, *, pretty=True):
+    print(json.dumps(value, ensure_ascii=False, indent=2 if pretty else None))
+
+
 def cmd_plan(args: argparse.Namespace) -> int:
-    ws = Path(args.workspace).resolve()
+    if not args.owned:
+        if args.out or args.with_scout or args.mermaid or args.modular or args.ephemeral:
+            raise StopRun("Blueprint planning requires one or more --owned paths")
+        return preview(args.intent, args)
+    ws = Path(args.workspace).resolve(strict=True)
     gear = "modular" if args.modular else ("ephemeral" if args.ephemeral else "auto")
-    plan, meta = plan_from_intent(
-        args.intent,
-        ws,
-        use_llm=not args.offline,
-        gear=gear,
-        owned_hints=args.owned,
-        include_scout=args.with_scout,
+    plan, _ = plan_from_intent(
+        args.intent, ws, use_llm=False, gear=gear, owned_hints=args.owned, include_scout=args.with_scout
     )
     audit = check_plan_ready(plan)
-    print(render_plan_tree(plan, audit))
-    if meta.get("llm_fallback_reason"):
-        print(f"  (참고: LLM 자동 분해 대신 오프라인 분해로 전환됨 — {meta['llm_fallback_reason']})")
-    if args.mermaid:
-        print()
-        print(render_plan_mermaid(plan))
-    if args.out:
-        out_p = Path(args.out)
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        print(f"\n플랜 저장 완료: {out_p}")
+    if audit["gate_passed"] and args.out:
+        output = Path(args.out).expanduser()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        json_file(output, plan)
+    if args.json:
+        emit({"plan": plan, "audit": audit})
+    else:
+        print(render_plan_tree(plan, audit))
+        if args.mermaid:
+            print(render_plan_mermaid(plan))
+        if audit["gate_passed"] and args.out:
+            print(f"Saved {args.out}")
     return 0 if audit["gate_passed"] else 1
 
 
@@ -78,10 +88,13 @@ def cmd_check(args: argparse.Namespace) -> int:
     audit = check_plan_ready(plan, ledger_path=args.ledger)
     if errs:
         audit["gate_passed"] = False
-        print(f"[형식 오류] {errs}")
-    print(render_plan_tree(plan, audit))
+        audit["schema_errors"] = errs
     if args.json:
-        print(json.dumps(audit, indent=2, ensure_ascii=False))
+        emit(audit)
+    else:
+        if errs:
+            print(f"Invalid blueprint: {errs}")
+        print(render_plan_tree(plan, audit))
     return 0 if audit["gate_passed"] else 1
 
 
@@ -103,41 +116,102 @@ def cmd_materialize(args: argparse.Namespace) -> int:
         print(render_plan_tree(plan, audit))
         return 1
     res = materialize_modules(plan, ws, force_modular=True)
-    print(f"모듈 설치 완료: 에이전트 {len(res['agent_files'])}개, 재사용 스킬 {len(res['mounted_skills'])}개, 신규 스킬 {len(res['created_skills'])}개")
+    print(
+        f"모듈 설치 완료: 에이전트 {len(res['agent_files'])}개, 재사용 스킬 {len(res['mounted_skills'])}개, 신규 스킬 {len(res['created_skills'])}개"
+    )
     return 0
 
 
+def preview(request: str, args: argparse.Namespace) -> int:
+    return direct(request, args, dry=True)
+
+
+def direct(request: str, args: argparse.Namespace, *, dry: bool) -> int:
+    config = load_settings(args.config)
+    if request == "-":
+        request = sys.stdin.read(1000001)
+        if len(request) > 1000000:
+            raise StopRun("Prompt exceeds 1 million characters")
+    items = read_json(args.items) if getattr(args, "items", None) else None
+    count = getattr(args, "count", None)
+    route, brief = decide(request, config, mode=getattr(args, "mode", "auto"), count=count, items=items)
+    result = run_task(
+        route,
+        brief,
+        config,
+        workspace=Path(getattr(args, "workspace", ".")).resolve(),
+        location=getattr(args, "run_dir", None),
+        items=items,
+        batch=count is not None or items is not None,
+        allow_external=getattr(args, "allow_external", False),
+        write=getattr(args, "write", False),
+        context=getattr(args, "context", "prompt"),
+        dry_run=dry,
+        reviewer=getattr(args, "review_model", None),
+    )
+    if args.json or "text" not in result:
+        emit(result)
+    else:
+        print(result["text"])
+    return 1 if result["status"] == "ESCALATE" else 0
+
+
 def cmd_run(args: argparse.Namespace) -> int:
-    ws = Path(args.workspace).resolve()
-    gear = "modular" if args.save_module else "auto"
-    plan, meta = _resolve_plan_input(
+    plan_file = args.target.lower().endswith(".json") and not args.prompt
+    if not (plan_file or args.owned):
+        if args.policy or args.assemble_script or args.with_scout or args.max_retries:
+            raise StopRun("Blueprint options require a JSON file or --owned paths")
+        return direct(args.target, args, dry=args.dry_run)
+    if (
+        args.write
+        or args.review_model
+        or args.context != "prompt"
+        or args.items
+        or args.count is not None
+        or args.mode != "auto"
+    ):
+        raise StopRun("Set ownership, models and context in the blueprint")
+    if plan_file and (args.owned or args.with_scout):
+        raise StopRun("Use the blueprint as written or plan a new one with --owned")
+    ws = Path(args.workspace).resolve(strict=True)
+    plan, _ = _resolve_plan_input(
         args.target,
         ws,
-        offline=args.offline_plan,
-        gear=gear,
+        offline=True,
+        gear="ephemeral",
         owned_hints=args.owned,
         include_scout=args.with_scout,
     )
-    audit = check_plan_ready(plan)
-    print(render_plan_tree(plan, audit))
-    if not audit["gate_passed"]:
-        return 1
-
-    if args.save_module:
-        materialize_modules(plan, ws, force_modular=True)
-
-    ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    run_dir = Path(args.run_dir).resolve() if args.run_dir else (ws / "_workspace" / f"foundry-{ts}")
-    summary = execute_plan(
+    result = controlled_run(
         plan,
+        load_settings(args.config),
         ws,
-        run_dir,
-        dry_run=args.dry_run,
+        location=args.run_dir,
+        policy=args.policy,
+        allow_external=args.allow_external,
+        dry=args.dry_run,
+        script=args.assemble_script,
         max_retries=args.max_retries,
     )
-    print()
-    print(render_run_summary(summary))
-    return 0 if summary["status"] in ("passed", "dry-run") else 1
+    emit(result)
+    return 1 if result["status"] == "ESCALATE" else 0
+
+
+def cmd_doctor(args):
+    result = inventory(load_settings(args.config))
+    emit(result)
+    return 0 if result["codex"]["installed"] else 1
+
+
+def cmd_quota(args):
+    from .monitor import main as monitor
+
+    return monitor(args, load_settings(args.config))
+
+
+def cmd_verify(args):
+    emit(verify_run(args.run_dir, args.workspace, args.policy))
+    return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -165,7 +239,11 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             print(f"[진화 오류] 플랜 적용 실패: {exc}", file=sys.stderr)
             return 2
         report["applied_proposals"] = added
-    output = json.dumps(report, indent=2, ensure_ascii=False) + "\n" if args.json else render_evolution_md(report)
+    output = (
+        json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+        if args.json
+        else render_evolution_md(report)
+    )
     if args.out:
         out_path = Path(args.out)
         try:
@@ -179,61 +257,116 @@ def cmd_evolve(args: argparse.Namespace) -> int:
     return 0
 
 
+def common(p, config=True):
+    if config:
+        p.add_argument("--config", help="Trusted local JSON configuration")
+    p.add_argument("--json", action="store_true", help="Machine-readable result")
+
+
+def options(p):
+    common(p)
+    p.add_argument("--mode", choices=MODES, default="auto")
+    p.add_argument("--count", type=int, help="Number of independent images")
+    p.add_argument("--items", help="JSON array of per-image briefs")
+    p.add_argument(
+        "--context",
+        choices=("prompt", "head"),
+        default="prompt",
+        help="Choose whether both readers may see the clean, committed snapshot",
+    )
+    p.add_argument("--review-model", help="Exact AGY model or family alias for review")
+    p.add_argument("--write", action="store_true", help="Allow direct Codex edits for a solo text request")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="agent-foundry",
-        description="의도 기반 에이전트 분리, 모듈 재사용, 사전 검문, llm-assemble 멀티모델 실스폰 도구",
+        prog="afa",
+        description="Agent Foundry Advanced · Codex first, optional parallel readers and isolated code candidates",
     )
+    p.add_argument("--version", action="version", version="%(prog)s " + __version__)
     sub = p.add_subparsers(dest="command", required=True)
+    r = sub.add_parser("route", help="Preview the route without calling a provider")
+    r.add_argument("intent", help="A prompt, or - to read from stdin")
+    options(r)
+    r.set_defaults(func=lambda args: preview(args.intent, args))
 
-    p_plan = sub.add_parser("plan", help="자연어 의도를 에이전트 팀과 소유 경로로 분리 설계")
-    p_plan.add_argument("intent", help="수행하려는 작업 의도")
-    p_plan.add_argument("--workspace", default=".", help="대상 작업 폴더")
-    p_plan.add_argument("--out", default=None, help="플랜 JSON 저장 경로")
-    p_plan.add_argument("--owned", action="append", default=[], help="배타적 쓰기 경로 힌트 (반복 가능)")
-    p_plan.add_argument("--offline", action="store_true", help="LLM 호출 없이 오프라인 결정론 분해 사용")
-    p_plan.add_argument("--modular", action="store_true", help="반복 재사용 모듈 모드로 지정")
-    p_plan.add_argument("--ephemeral", action="store_true", help="단발 실행 모드로 지정")
-    p_plan.add_argument("--with-scout", action="store_true", help="사전 탐색 에이전트 단계 포함")
-    p_plan.add_argument("--mermaid", action="store_true", help="Mermaid 다이어그램 함께 출력")
-    p_plan.set_defaults(func=cmd_plan)
+    d = sub.add_parser("doctor", help="Check official CLI availability and the AGY model catalog")
+    common(d)
+    d.set_defaults(func=cmd_doctor)
 
-    p_chk = sub.add_parser("check", help="스폰 전 agent-doctor 기준으로 경로 충돌·자가 비평·계약 검문")
-    p_chk.add_argument("plan", help="검사할 플랜 JSON")
-    p_chk.add_argument("--ledger", default=None, help="실사용 검증용 ledger.jsonl")
-    p_chk.add_argument("--json", action="store_true", help="JSON으로 상세 결과 출력")
-    p_chk.set_defaults(func=cmd_check)
+    q = sub.add_parser("quota", help="Read limits, serve a local dashboard, or open the desktop widget")
+    common(q)
+    mode = q.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--serve", action="store_true", help="Serve dashboard and compact /widget on IPv4 loopback"
+    )
+    mode.add_argument("--widget", action="store_true", help="Open a small always-on-top Tk widget")
+    q.add_argument("--port", type=int, default=0, help="Dashboard port, 0 selects a free port")
+    q.add_argument("--demo", action="store_true", help="Synthetic data only, no account queries")
+    q.add_argument("--lang", choices=("en", "ko"), default="en")
+    q.set_defaults(func=cmd_quota)
 
-    p_mat = sub.add_parser("materialize", help="플랜의 에이전트·스킬 모듈을 .claude/에 설치하거나 공용 승격")
-    p_mat.add_argument("plan", nargs="?", default=None, help="설치할 플랜 JSON")
-    p_mat.add_argument("--workspace", default=".", help="대상 작업 폴더")
-    p_mat.add_argument("--promote", default=None, help="워크스페이스 모듈을 공용 승격 (예: skill:my-skill 또는 agent:my-agent)")
-    p_mat.set_defaults(func=cmd_materialize)
+    l = sub.add_parser("plan", help="Preview a prompt, or prepare an offline blueprint with --owned")
+    common(l)
+    l.add_argument("intent")
+    l.add_argument("--workspace", default=".")
+    l.add_argument("--out", help="Write a new JSON blueprint")
+    l.add_argument("--owned", action="append", default=[], help="Exclusive write path, repeatable")
+    l.add_argument("--offline", action="store_true", help=argparse.SUPPRESS)
+    gear = l.add_mutually_exclusive_group()
+    gear.add_argument("--modular", action="store_true")
+    gear.add_argument("--ephemeral", action="store_true")
+    l.add_argument("--with-scout", action="store_true")
+    l.add_argument("--mermaid", action="store_true")
+    l.set_defaults(func=cmd_plan)
 
-    p_run = sub.add_parser("run", help="의도 또는 플랜을 검문 후 실제 llm-assemble로 멀티모델 스폰·교차비평 실행")
-    p_run.add_argument("target", help="자연어 의도 또는 plan.json 파일 경로")
-    p_run.add_argument("--workspace", default=".", help="대상 작업 폴더")
-    p_run.add_argument("--run-dir", default=None, help="실행 패킷·결과 저장 폴더")
-    p_run.add_argument("--owned", action="append", default=[], help="배타적 쓰기 경로 힌트 (반복 가능)")
-    p_run.add_argument("--offline-plan", action="store_true", help="의도 분해 단계는 오프라인으로 빠르게 생성")
-    p_run.add_argument("--with-scout", action="store_true", help="사전 탐색 단계 포함")
-    p_run.add_argument("--save-module", action="store_true", help="실행 전 .claude/ 모듈로도 저장")
-    p_run.add_argument("--dry-run", action="store_true", help="실제 스폰 없이 실행 명령과 패킷만 생성")
-    p_run.add_argument("--max-retries", type=int, default=1, help="교차 비평 실패 시 자동 재수정 최대 횟수")
-    p_run.set_defaults(func=cmd_run)
+    c = sub.add_parser("check", help="Check blueprint invariants without running workers")
+    common(c, False)
+    c.add_argument("plan")
+    c.add_argument("--ledger")
+    c.set_defaults(func=cmd_check)
 
-    p_st = sub.add_parser("status", help="현재 작업 폴더의 에이전트·스킬 모듈과 건강 상태 확인")
-    p_st.add_argument("--workspace", default=".", help="대상 작업 폴더")
-    p_st.add_argument("--ledger", default=None, help="실사용 검증용 ledger.jsonl")
-    p_st.set_defaults(func=cmd_status)
+    run = sub.add_parser("run", help="Run a prompt, isolated image jobs or a reviewed code blueprint")
+    options(run)
+    run.add_argument("target", help="A prompt, - for stdin, or a blueprint.json path")
+    run.add_argument("--prompt", action="store_true", help="Interpret a prompt ending in .json literally")
+    run.add_argument("--workspace", default=".")
+    run.add_argument("--run-dir", help="A new results directory outside the workspace")
+    run.add_argument("--owned", action="append", default=[], help="Plan a scoped candidate, repeatable")
+    run.add_argument("--with-scout", action="store_true")
+    run.add_argument("--policy", help="Trusted file containing required checks and scope")
+    run.add_argument("--assemble-script", help="Reviewed external llm-assemble script")
+    run.add_argument(
+        "--allow-external", action="store_true", help="Permit sharing this request with other providers"
+    )
+    run.add_argument(
+        "--dry-run", action="store_true", help="No model calls or changes to the source project"
+    )
+    run.add_argument("--offline-plan", action="store_true", help=argparse.SUPPRESS)
+    run.add_argument("--max-retries", type=int, choices=[0], default=0, help=argparse.SUPPRESS)
+    run.set_defaults(func=cmd_run)
 
-    p_evolve = sub.add_parser("evolve", help="실행 기록을 분석해 반복 결함과 진화 원칙을 정리")
-    p_evolve.add_argument("run_dir", help="run_summary.json과 runs/ 결과가 있는 실행 폴더")
-    p_evolve.add_argument("--apply-to", default=None, help="진화 제안을 추가할 플랜 JSON")
-    p_evolve.add_argument("--out", default=None, help="결과 저장 경로")
-    p_evolve.add_argument("--json", action="store_true", help="JSON 형식으로 출력")
-    p_evolve.set_defaults(func=cmd_evolve)
+    v = sub.add_parser("verify", help="Repeat a candidate check with the original pinned inputs")
+    v.add_argument("run_dir")
+    v.add_argument("--workspace", default=".")
+    v.add_argument("--policy", required=True)
+    v.set_defaults(func=cmd_verify, json=True)
 
+    m = sub.add_parser("materialize", help="Explicitly install or promote reusable project modules")
+    m.add_argument("plan", nargs="?")
+    m.add_argument("--workspace", default=".")
+    m.add_argument("--promote", help="skill:name or agent:name")
+    m.set_defaults(func=cmd_materialize)
+    status = sub.add_parser("status", help="Inspect installed modules")
+    status.add_argument("--workspace", default=".")
+    status.add_argument("--ledger")
+    status.set_defaults(func=cmd_status)
+    e = sub.add_parser("evolve", help="Analyze an existing run for proposals")
+    common(e, False)
+    e.add_argument("run_dir")
+    e.add_argument("--apply-to")
+    e.add_argument("--out")
+    e.set_defaults(func=cmd_evolve)
     return p
 
 
@@ -242,6 +375,25 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except BlueprintValidationError as exc:
-        print(f"[플랜 오류] {exc}", file=sys.stderr)
+    except (
+        BlueprintValidationError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        AttributeError,
+        OSError,
+        subprocess.SubprocessError,
+    ) as exc:
+        detail = (
+            str(exc)
+            if isinstance(exc, (BlueprintValidationError, ValueError, OSError))
+            else type(exc).__name__
+        )
+        if getattr(args, "json", False):
+            emit({"status": "ESCALATE", "reason": detail})
+        else:
+            print("ESCALATE · " + detail, file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        return 130

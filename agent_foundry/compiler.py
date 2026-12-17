@@ -31,42 +31,46 @@ def _render_agent_markdown(
     lines: list[str] = [
         "---",
         f"name: {agent['id']}",
-        f"description: \"{agent['summary'] or agent['role_title']}\"",
+        f'description: "{agent["summary"] or agent["role_title"]}"',
     ]
     if agent["model"]:
         lines.append(f"model: {agent['model']}")
     if tools:
         lines.append(f"tools: [{', '.join(tools)}]")
-    lines.extend([
-        f"archetype: {agent['archetype']}",
-        f"execution_mode: {agent['mode']}",
-        f"runtime_backend: {agent['backend']}",
-        f"model_family: {agent['family']}",
-        f"reasoning_effort: {agent['effort']}",
-        "---",
-        "",
-        f"# {agent['role_title']} (`{agent['id']}`)",
-        "",
-        "## 역할 및 목표",
-        f"- 프로젝트: {blueprint['project_name']} ({blueprint['domain']})",
-        f"- 책임: {agent['summary'] or agent['role_title']}",
-        f"- 실행 런타임: `{agent['backend']}` / `{agent['model'] or 'default'}` ({agent['family']}, effort={agent['effort']})",
-        "",
-        "## 연결된 스킬 (How)",
-    ])
+    lines.extend(
+        [
+            f"archetype: {agent['archetype']}",
+            f"execution_mode: {agent['mode']}",
+            f"runtime_backend: {agent['backend']}",
+            f"model_family: {agent['family']}",
+            f"reasoning_effort: {agent['effort']}",
+            "---",
+            "",
+            f"# {agent['role_title']} (`{agent['id']}`)",
+            "",
+            "## 역할 및 목표",
+            f"- 프로젝트: {blueprint['project_name']} ({blueprint['domain']})",
+            f"- 책임: {agent['summary'] or agent['role_title']}",
+            f"- 실행 런타임: `{agent['backend']}` / `{agent['model'] or 'default'}` ({agent['family']}, effort={agent['effort']})",
+            "",
+            "## 연결된 스킬 (How)",
+        ]
+    )
     for sid in agent["skill_ids"] or []:
         sk = skills_by_id.get(sid)
         lines.append(f"- `{sid}`: {sk['description'] if sk else '연결된 작업 절차 스킬'}")
 
     lines.append("")
     if io_c["input_schema"] or io_c["output_schema"] or io_c["artifact_pattern"]:
-        lines.extend([
-            "## 입출력 계약",
-            f"- 입력: {io_c['input_schema'] or '미지정'}",
-            f"- 출력: {io_c['output_schema'] or '미지정'}",
-            f"- 산출물 경로: `{io_c['artifact_pattern'] or '_workspace/' + agent['id'] + '.md'}`",
-            "",
-        ])
+        lines.extend(
+            [
+                "## 입출력 계약",
+                f"- 입력: {io_c['input_schema'] or '미지정'}",
+                f"- 출력: {io_c['output_schema'] or '미지정'}",
+                f"- 산출물 경로: `{io_c['artifact_pattern'] or '_workspace/' + agent['id'] + '.md'}`",
+                "",
+            ]
+        )
 
     lines.append("## 파일 소유권 및 권한")
     if agent["mode"] == "read-only":
@@ -95,24 +99,28 @@ def _render_agent_markdown(
             lines.append(f"- 금지: {rule}")
 
     if obs["log_path"] or obs["recovery_policy"]:
-        lines.extend([
-            "",
-            "## 관측 및 복구",
-            f"- 로그: `{obs['log_path'] or '미지정'}`",
-            f"- 복구 방침: {obs['recovery_policy'] or '미지정'}",
-        ])
+        lines.extend(
+            [
+                "",
+                "## 관측 및 복구",
+                f"- 로그: `{obs['log_path'] or '미지정'}`",
+                f"- 복구 방침: {obs['recovery_policy'] or '미지정'}",
+            ]
+        )
 
     if agent["verification_commands"]:
         lines.extend(["", "## 완료 검증"])
         for cmd in agent["verification_commands"]:
             lines.append(f"- `{cmd}`")
 
-    lines.extend([
-        "",
-        "## 재실행 규칙",
-        "- 이전 결과와 피드백이 주어지면 지적된 결함만 정확히 수정하고 근거를 남긴다.",
-        "",
-    ])
+    lines.extend(
+        [
+            "",
+            "## 재실행 규칙",
+            "- 이전 결과와 피드백이 주어지면 지적된 결함만 정확히 수정하고 근거를 남긴다.",
+            "",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -120,7 +128,7 @@ def _render_skill_markdown(skill: dict[str, Any]) -> str:
     lines: list[str] = [
         "---",
         f"name: {skill['id']}",
-        f"description: \"{skill['description']}\"",
+        f'description: "{skill["description"]}"',
         "---",
         "",
         f"# {skill['id']}",
@@ -136,8 +144,16 @@ def _render_skill_markdown(skill: dict[str, Any]) -> str:
     lines.extend(["", "## 절차"])
     for idx, step in enumerate(skill.get("steps") or ["입력 확인", "작업 실행", "검증 보고"], start=1):
         lines.append(f"{idx}. {step}")
-    lines.extend(["", "## 호출 경계", "- 호출 대상: " + ", ".join(skill["triggers"]["should_trigger"] or [skill["id"]])])
-    lines.append("- 제외 대상: " + ", ".join(skill["triggers"]["near_miss_do_not_trigger"] or ["무관한 단순 질의"]))
+    lines.extend(
+        [
+            "",
+            "## 호출 경계",
+            "- 호출 대상: " + ", ".join(skill["triggers"]["should_trigger"] or [skill["id"]]),
+        ]
+    )
+    lines.append(
+        "- 제외 대상: " + ", ".join(skill["triggers"]["near_miss_do_not_trigger"] or ["무관한 단순 질의"])
+    )
     lines.append("")
     return "\n".join(lines)
 
@@ -148,7 +164,7 @@ def _render_orchestrator_skill(blueprint: dict[str, Any]) -> str:
     lines: list[str] = [
         "---",
         f"name: {orch_id}",
-        f"description: \"{blueprint['project_name']} 멀티에이전트 오케스트레이터. {blueprint['goal']} 및 재실행·부분 보완 요청에 사용한다.\"",
+        f'description: "{blueprint["project_name"]} 멀티에이전트 오케스트레이터. {blueprint["goal"]} 및 재실행·부분 보완 요청에 사용한다."',
         "---",
         "",
         f"# {blueprint['project_name']} Orchestrator",

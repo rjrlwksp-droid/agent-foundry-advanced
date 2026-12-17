@@ -1,0 +1,6 @@
+{
+  "scope": ["default.txt", "cap.txt"],
+  "checks": [
+    ["python", "-I", "-c", "from pathlib import Path; import sys; value=lambda name: int(Path(name+'.txt').read_text()); sys.exit(0 if 0 < value('default') <= value('cap') else 1)"]
+  ]
+}

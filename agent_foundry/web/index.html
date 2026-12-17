@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Foundry Quota</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/view.js" defer></script>
+</head>
+<body>
+<header><div class="shell bar">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="m16 1 14 7.5L16 16 2 8.5Z" fill="#4fe0ac"/><path d="M2 14.5 16 22l14-7.5 M2 21l14 7.5L30 21" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round"/></svg>
+    <span>Foundry<span class="product"> Quota</span></span>
+    <span id="demo" hidden>Demo</span>
+  </div>
+  <nav aria-label="View">
+    <a id="change" href="/widget"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M3 7h14M12 8v8"/></svg><span id="view"></span></a>
+    <button id="language" type="button"></button>
+  </nav>
+</div></header>
+<main class="shell">
+  <div class="title">
+    <div><div class="eyebrow" id="kicker"></div><h1 id="heading"></h1></div>
+    <div id="connection" role="status"></div>
+  </div>
+  <section id="cards" aria-label="Quota"></section>
+  <div id="empty" role="alert" hidden></div>
+  <div class="legend">
+    <span class="lock"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="9" width="12" height="9" rx="2"/><path d="M6 9V6a4 4 0 0 1 8 0v3"/></svg><span id="scope"></span></span>
+    <span id="time"></span>
+  </div>
+  <details id="help"><summary id="help-title"></summary><p id="help-text"></p></details>
+</main>
+</body>
+</html>

@@ -5,14 +5,26 @@ from __future__ import annotations
 import json
 import os
 import posixpath
+import re
 import shlex
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 
-DEFAULT_ASSEMBLE_SCRIPT = Path.home() / ".agents" / "skills" / "llm-assemble" / "scripts" / "assemble.py"
+from .verify_candidate import safe_rel
+
+DEFAULT_ASSEMBLE_SCRIPT = (
+    Path(
+        os.environ.get("AGENT_FOUNDRY_ASSEMBLE_SCRIPT")
+        or Path.home() / ".agents" / "skills" / "llm-assemble" / "scripts" / "assemble.py"
+    )
+    .expanduser()
+    .resolve()
+)
 PACKET_HEADERS = ("Objective", "Context", "Workspace", "Ownership", "Completion", "Return")
+RUN_POLICY = ("--no-sync-env", "--no-fallback", "--billing", "subscription-only")
 
 
 def _normalize_rel_path(raw: str) -> str:
@@ -20,7 +32,25 @@ def _normalize_rel_path(raw: str) -> str:
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
     cleaned = posixpath.normpath(cleaned)
-    return "" if cleaned == "." else cleaned.rstrip("/")
+    return "" if cleaned == "." else unicodedata.normalize("NFC", cleaned.rstrip("/")).casefold()
+
+
+def _unsafe_scope(raw: str) -> bool:
+    try:
+        safe_rel(raw.rstrip("/"))
+    except (ValueError, TypeError):
+        return True
+    path = raw.strip().replace("\\", "/")
+    parts = path.split("/")
+    return (
+        not _normalize_rel_path(raw)
+        or path.startswith("/")
+        or ":" in path
+        or any(
+            p == ".." or p.casefold() == ".git" or p.endswith(" ") or (p.endswith(".") and p != ".")
+            for p in parts
+        )
+    )
 
 
 def paths_overlap(path_a: str, path_b: str) -> bool:
@@ -43,36 +73,76 @@ def check_assembly_invariants(blueprint: dict[str, Any]) -> dict[str, Any]:
     same_family_critics: list[dict[str, Any]] = []
     invalid_critic_modes: list[dict[str, Any]] = []
     uncritiqued_writers: list[str] = []
+    schedule_errors: list[str] = []
+    scheduled: dict[str, int] = {}
+    stage_ids = set()
+    if not agents_by_id:
+        schedule_errors.append("no agents")
+    for index, stage in enumerate(blueprint["stages"]):
+        ident = stage["id"]
+        if not re.fullmatch("[a-zA-Z0-9_-]{1,64}", ident) or ident in stage_ids or not stage["agent_ids"]:
+            schedule_errors.append(f"invalid, empty or duplicate stage: {ident}")
+        stage_ids.add(ident)
+        for aid in stage["agent_ids"]:
+            if aid in scheduled or aid not in agents_by_id:
+                schedule_errors.append(f"duplicate or unknown agent: {aid}")
+            scheduled[aid] = index
+    if any(_unsafe_scope(path) for path in blueprint.get("shared_contracts", [])):
+        schedule_errors.append("unsafe shared contract path")
+    for aid, agent in agents_by_id.items():
+        if not re.fullmatch("[a-z0-9][a-z0-9_-]{1,48}", aid):
+            schedule_errors.append(f"invalid agent id: {aid}")
+        if not all(
+            type(agent["bounds"].get(k)) is int and 0 < agent["bounds"][k] <= limit
+            for k, limit in [("timeout_sec", 7200), ("max_steps", 10000)]
+        ):
+            schedule_errors.append(f"invalid bounds: {aid}")
+        if aid not in scheduled:
+            schedule_errors.append(f"unscheduled agent: {aid}")
+        target = agent.get("critic_of")
+        if target and (
+            agents_by_id.get(target, {}).get("mode") != "write"
+            or scheduled.get(target, -1) >= scheduled.get(aid, -1)
+        ):
+            schedule_errors.append(f"critic {aid} must follow writer {target} in a later stage")
+        if any(_unsafe_scope(p) for p in agent["owned_paths"]):
+            schedule_errors.append(f"unsafe write scope: {aid}")
 
     # 1) Individual agent mode/path contracts
     for ag in blueprint["agents"]:
         if ag["mode"] == "read-only" and ag["owned_paths"]:
-            readonly_path_violations.append({
-                "agent_id": ag["id"],
-                "owned_paths": ag["owned_paths"],
-                "reason": "read-only agent must not declare writable owned_paths",
-            })
+            readonly_path_violations.append(
+                {
+                    "agent_id": ag["id"],
+                    "owned_paths": ag["owned_paths"],
+                    "reason": "read-only agent must not declare writable owned_paths",
+                }
+            )
         if ag["mode"] == "write" and not ag["owned_paths"]:
             writer_missing_paths.append(ag["id"])
 
-    # 2) Disjoint owned_paths across parallel write workers in the same stage
-    for st in blueprint["stages"]:
-        writers = [agents_by_id[aid] for aid in st["agent_ids"] if aid in agents_by_id and agents_by_id[aid]["mode"] == "write"]
-        if len(writers) < 2:
-            continue
-        for i in range(len(writers)):
-            for j in range(i + 1, len(writers)):
-                wa, wb = writers[i], writers[j]
-                for pa in wa["owned_paths"]:
-                    for pb in wb["owned_paths"]:
-                        if paths_overlap(pa, pb):
-                            ownership_collisions.append({
-                                "stage_id": st["id"],
-                                "agent_a": wa["id"],
-                                "path_a": pa,
-                                "agent_b": wb["id"],
-                                "path_b": pb,
-                            })
+    # A path has one owner for the lifetime of the candidate, including serial stages.
+    writers = [a for a in blueprint["agents"] if a["mode"] == "write"]
+    finish = max((scheduled.get(a["id"], -1) for a in writers), default=-1)
+    for ag in blueprint["agents"]:
+        if ag.get("critic_of") and scheduled.get(ag["id"], -1) <= finish:
+            schedule_errors.append(f"reviewer {ag['id']} must follow all writers")
+    for i, first in enumerate(writers):
+        for second in writers[i + 1 :]:
+            for a in first["owned_paths"]:
+                for b in second["owned_paths"]:
+                    if paths_overlap(a, b):
+                        j = scheduled.get(second["id"])
+                        stage = blueprint["stages"][j]["id"] if j is not None else "unscheduled"
+                        ownership_collisions.append(
+                            {
+                                "stage_id": stage,
+                                "agent_a": first["id"],
+                                "agent_b": second["id"],
+                                "path_a": a,
+                                "path_b": b,
+                            }
+                        )
 
     # 3) Cross-family read-only critique coverage for every write worker
     critics_by_target: dict[str, list[dict[str, Any]]] = {}
@@ -84,18 +154,22 @@ def check_assembly_invariants(blueprint: dict[str, Any]) -> dict[str, Any]:
         if not target:
             continue
         if ag["mode"] != "read-only":
-            invalid_critic_modes.append({
-                "critic_id": ag["id"],
-                "target_id": target_id,
-                "mode": ag["mode"],
-            })
+            invalid_critic_modes.append(
+                {
+                    "critic_id": ag["id"],
+                    "target_id": target_id,
+                    "mode": ag["mode"],
+                }
+            )
         if ag["family"] == target["family"]:
-            same_family_critics.append({
-                "critic_id": ag["id"],
-                "critic_family": ag["family"],
-                "target_id": target_id,
-                "target_family": target["family"],
-            })
+            same_family_critics.append(
+                {
+                    "critic_id": ag["id"],
+                    "critic_family": ag["family"],
+                    "target_id": target_id,
+                    "target_family": target["family"],
+                }
+            )
         else:
             critics_by_target.setdefault(target_id, []).append(ag)
 
@@ -106,7 +180,8 @@ def check_assembly_invariants(blueprint: dict[str, Any]) -> dict[str, Any]:
                 uncritiqued_writers.append(ag["id"])
 
     passed = not (
-        ownership_collisions
+        schedule_errors
+        or ownership_collisions
         or readonly_path_violations
         or writer_missing_paths
         or same_family_critics
@@ -115,6 +190,7 @@ def check_assembly_invariants(blueprint: dict[str, Any]) -> dict[str, Any]:
     )
     return {
         "passed": passed,
+        "schedule_errors": schedule_errors,
         "ownership_collisions": ownership_collisions,
         "readonly_path_violations": readonly_path_violations,
         "writer_missing_paths": writer_missing_paths,
@@ -124,7 +200,9 @@ def check_assembly_invariants(blueprint: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _render_six_field_packet(blueprint: dict[str, Any], stage: dict[str, Any], agent: dict[str, Any]) -> str:
+def _render_six_field_packet(
+    blueprint: dict[str, Any], stage: dict[str, Any], agent: dict[str, Any]
+) -> str:
     io_c = agent["io_contract"]
     bounds = agent["bounds"]
     obs = agent["observability"]
@@ -138,6 +216,7 @@ def _render_six_field_packet(blueprint: dict[str, Any], stage: dict[str, Any], a
         "- Verify outputs against sealed contracts and record concrete evidence."
     ]
     if agent["critic_of"]:
+        completion_lines = ["- Review the complete combined state. The controller runs the final gate."]
         completion_lines.append(
             f"- Return `review-json` verdict after reading every file modified by `{agent['critic_of']}`."
         )
@@ -155,28 +234,30 @@ def _render_six_field_packet(blueprint: dict[str, Any], stage: dict[str, Any], a
     for rule in bounds.get("forbidden_actions", []):
         context_lines.append(f"- Forbidden: {rule}")
 
-    return "\n".join([
-        "## Objective",
-        f"{agent['summary'] or agent['role_title']} (Project goal: {blueprint['goal']})",
-        "",
-        "## Context",
-        *context_lines,
-        "",
-        "## Workspace",
-        f"- Root: `{blueprint['workspace_root']}`",
-        f"- Artifact Target: `{io_c['artifact_pattern'] or '_workspace/' + agent['id'] + '.md'}`",
-        f"- Trace Log: `{obs['log_path'] or '_workspace/logs/' + agent['id'] + '.jsonl'}`",
-        "",
-        "## Ownership",
-        *ownership_lines,
-        "",
-        "## Completion",
-        *completion_lines,
-        "",
-        "## Return",
-        "- Modified paths (or explicit `none` if read-only), executed commands with exit codes, `path:line` evidence, open risks, and assumptions.",
-        "",
-    ])
+    return "\n".join(
+        [
+            "## Objective",
+            f"{agent['summary'] or agent['role_title']} (Project goal: {blueprint['goal']})",
+            "",
+            "## Context",
+            *context_lines,
+            "",
+            "## Workspace",
+            f"- Root: `{blueprint['workspace_root']}`",
+            "- Return evidence in your final message. The controller writes reports and logs.",
+            "",
+            "## Ownership",
+            *ownership_lines,
+            "",
+            "## Completion",
+            *completion_lines,
+            "",
+            "## Return",
+            "- If a prerequisite is missing or ownership is unclear, stop. For text output start with ESCALATE and the reason. For review JSON return a failing verdict with evidence.",
+            "- Briefly report changed paths (or none), checks with exit codes, evidence with file and line, and residual risks. Mark unrun checks SKIPPED.",
+            "",
+        ]
+    )
 
 
 def probe_assemble_route(
@@ -259,25 +340,28 @@ def compile_assembly_plan(
                 "python3",
                 '"$ASSEMBLE_PY"',
                 "run",
+                *RUN_POLICY,
                 "--backend",
                 shlex.quote(ag["backend"]),
             ]
-            if ag["model"]:
+            if ag["model"] and ag["model"] != "default":
                 args.extend(["--model", shlex.quote(ag["model"])])
-            args.extend([
-                "--effort",
-                shlex.quote(ag["effort"]),
-                "--mode",
-                shlex.quote(ag["mode"]),
-                "--workspace",
-                '"$WORKSPACE"',
-                "--prompt-file",
-                shlex.quote(str(packet_path)),
-                "--output-dir",
-                f'"$RUN_ROOT/{aid}"',
-                "--ledger",
-                '"$LEDGER"',
-            ])
+            args.extend(
+                [
+                    "--effort",
+                    shlex.quote(ag["effort"]),
+                    "--mode",
+                    shlex.quote(ag["mode"]),
+                    "--workspace",
+                    '"$WORKSPACE"',
+                    "--prompt-file",
+                    shlex.quote(str(packet_path)),
+                    "--output-dir",
+                    f'"$RUN_ROOT/{aid}"',
+                    "--ledger",
+                    '"$LEDGER"',
+                ]
+            )
             if ag["bounds"].get("timeout_sec"):
                 args.extend(["--timeout", str(int(ag["bounds"]["timeout_sec"]))])
             if ag["bounds"].get("max_budget_usd") and ag["backend"] == "claude":
@@ -285,12 +369,14 @@ def compile_assembly_plan(
             for op in ag["owned_paths"]:
                 args.extend(["--owned-path", shlex.quote(op)])
             if ag["critic_of"]:
-                args.extend([
-                    "--critic-of",
-                    f'"$RUN_ROOT/{ag["critic_of"]}"',
-                    "--result-format",
-                    "review-json",
-                ])
+                args.extend(
+                    [
+                        "--critic-of",
+                        f'"$RUN_ROOT/{ag["critic_of"]}"',
+                        "--result-format",
+                        "review-json",
+                    ]
+                )
                 gate_pairs.append({"builder": ag["critic_of"], "critic": aid})
 
             cmd_str = " ".join(args)
@@ -333,7 +419,7 @@ def compile_assembly_plan(
         script_lines.append("# --- Deterministic Cross-Family Done Gates ---")
         for pair in gate_pairs:
             script_lines.append(
-                f'python3 "$ASSEMBLE_PY" gate --builder "$RUN_ROOT/{pair["builder"]}" --critic "$RUN_ROOT/{pair["critic"]}"'
+                f'python3 "$ASSEMBLE_PY" gate --require-observed-coverage --builder "$RUN_ROOT/{pair["builder"]}" --critic "$RUN_ROOT/{pair["critic"]}"'
             )
         script_lines.append("")
 
