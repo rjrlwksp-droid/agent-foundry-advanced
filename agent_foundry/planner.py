@@ -263,7 +263,7 @@ def _offline_decompose(
                 },
                 "verification_commands": ["git status --short"],
                 "critic_of": None,
-                "has_unit_test": True,
+                "has_unit_test": False,
             }
         )
         stages.append(
@@ -324,7 +324,7 @@ def _offline_decompose(
                 },
                 "verification_commands": ["git diff --check"],
                 "critic_of": None,
-                "has_unit_test": True,
+                "has_unit_test": False,
             }
         )
 
@@ -359,7 +359,7 @@ def _offline_decompose(
                 },
                 "verification_commands": [f"assemble.py gate --builder runs/{b_id} --critic runs/{c_id}"],
                 "critic_of": b_id,
-                "has_unit_test": True,
+                "has_unit_test": False,
             }
         )
 
@@ -477,7 +477,7 @@ def _auto_heal_plan(
         ag["observability"].setdefault("recovery_policy", "실패 시 원인과 근거를 남기고 ESCALATE")
         if not ag.get("verification_commands"):
             ag["verification_commands"] = ["git status --short"]
-        ag.setdefault("has_unit_test", True)
+        ag.setdefault("has_unit_test", False)
         agents_by_id[ag["id"]] = ag
 
     # Enforce cross-family critique on any critic pointing at same-family builder
@@ -535,7 +535,7 @@ def _auto_heal_plan(
                         f"assemble.py gate --builder runs/{ag['id']} --critic runs/{critic_id}"
                     ],
                     "critic_of": ag["id"],
-                    "has_unit_test": True,
+                    "has_unit_test": False,
                 }
             )
 

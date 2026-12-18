@@ -1,0 +1,7 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agent-foundry-advanced",
+  "version": "0.4.0",
+  "description": "Plan independent work, audit project blueprints and verify combined changes with the optional local AFA CLI.",
+  "displayName": "Agent Foundry Advanced"
+}

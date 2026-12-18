@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import signal
@@ -16,15 +17,38 @@ class StopRun(ValueError):
     """An unmet prerequisite. It is never a request to switch accounts."""
 
 
+def load_object(data: bytes) -> dict:
+    """Read a JSON object unambiguously across validation, approval and execution."""
+
+    def unique(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise StopRun("Duplicate JSON key")
+            obj[key] = value
+        return obj
+
+    def number(s):
+        n = float(s)
+        if not math.isfinite(n):
+            raise StopRun("Non-finite JSON number")
+        return n
+
+    value = json.loads(
+        data.decode("utf-8-sig"), object_pairs_hook=unique, parse_constant=number, parse_float=number
+    )
+    if not isinstance(value, dict):
+        raise StopRun("Expected a JSON object")
+    return value
+
+
 def read_json(path: str | Path) -> Any:
     return json.loads(Path(path).expanduser().read_text(encoding="utf-8-sig"))
 
 
 def load_settings(path: str | None = None, *, primary: str | None = None) -> dict:
     # Never trust a config file just because it is present in a worker checkout.
-    raw = read_json(path) if path else {}
-    if not isinstance(raw, dict):
-        raise StopRun("Configuration must be a JSON object")
+    raw = load_object(Path(path).expanduser().read_bytes()) if path else {}
     allowed = {
         "primary",
         "codex",

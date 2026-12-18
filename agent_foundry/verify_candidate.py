@@ -120,6 +120,47 @@ def reviewed_files(summary, repo, run_dir):
     return owners
 
 
+def check_commands(items):
+    require(isinstance(items, list) and items, "required checks missing")
+    for cmd in items:
+        require(
+            isinstance(cmd, list) and cmd and all(isinstance(s, str) and s and "\0" not in s for s in cmd),
+            "use argv lists",
+        )
+    return items
+
+
+def run_checks(commands, dest, wd, results):
+    """Run trusted argv vectors and collect exit codes only. Never forward environment or logs."""
+    clean = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper()
+        in {"PATH", "SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC", "LANG", "LC_ALL", "SYSTEMDRIVE"}
+    }
+    clean.update(HOME=wd, USERPROFILE=wd, TMPDIR=wd, TMP=wd, TEMP=wd, PYTHONUTF8="1", CI="1")
+    for i, cmd in enumerate(check_commands(commands), 1):
+        row = {"check": i, "exit": None}
+        results.append(row)
+        try:
+            res = sp.run(
+                cmd,
+                cwd=dest,
+                env=clean,
+                stdin=sp.DEVNULL,
+                stdout=sys.stderr,
+                timeout=180,
+                shell=False,
+                check=False,
+            )
+        except sp.TimeoutExpired:
+            raise ValueError(f"check {i} timed out") from None
+        except OSError:
+            raise ValueError(f"check {i} could not start") from None
+        row["exit"] = res.returncode
+        require(res.returncode == 0, f"check {i} failed ({res.returncode})")
+
+
 def verify(a):
     repo = Path(a.repo).resolve(strict=True)
     summary, policy = (Path(p).resolve(strict=True) for p in (a.summary, a.policy))
@@ -136,10 +177,7 @@ def verify(a):
     )
     scope = [safe_rel(s) for s in rules["scope"]]
     require(all(any(f == s or f.startswith(s + "/") for s in scope) for f in owners), "out of scope")
-    for cmd in rules["checks"]:
-        require(
-            isinstance(cmd, list) and cmd and all(isinstance(s, str) and s for s in cmd), "use argv lists"
-        )
+    check_commands(rules["checks"])
     require(a.target != a.branch and a.base != a.head, "need distinct branches and commits")
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     env.update(
@@ -195,25 +233,7 @@ def verify(a):
                 "candidate differs from the staged worker output",
             )
         # Only a trusted, operator-reviewed test list is supported. This directory is NOT a security sandbox.
-        clean = {
-            k: v
-            for k, v in os.environ.items()
-            if k.upper()
-            in {"PATH", "SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC", "LANG", "LC_ALL", "SYSTEMDRIVE"}
-        }
-        clean.update(HOME=wd, USERPROFILE=wd, TMPDIR=wd, TMP=wd, TEMP=wd, PYTHONUTF8="1", CI="1")
-        for i, cmd in enumerate(rules["checks"], 1):
-            res = sp.run(
-                cmd,
-                cwd=dest,
-                env=clean,
-                stdin=sp.DEVNULL,
-                stdout=sys.stderr,
-                timeout=180,
-                shell=False,
-                check=False,
-            )
-            require(res.returncode == 0, f"check {i} failed ({res.returncode})")
+        run_checks(rules["checks"], dest, wd, [])
     pin()
     return {
         "status": "CHECKED",

@@ -18,9 +18,9 @@ from .evolve import analyze_run_for_evolution, apply_evolution_to_plan, render_e
 from .planner import plan_from_intent
 from .providers import inventory
 from .registry import discover_modules, promote_module
-from .roles import ADAPTERS
+from .roles import ADAPTERS, pair, review_model
 from .routing import MODES, decide
-from .runtime import StopRun, json_file, load_settings, read_json
+from .runtime import StopRun, json_file, load_settings, read_json, write_private
 from .tasks import run_task
 from .visualizer import (
     render_plan_mermaid,
@@ -58,6 +58,27 @@ def _resolve_plan_input(
 
 def emit(value: dict, *, pretty=True):
     print(json.dumps(value, ensure_ascii=False, indent=2 if pretty else None))
+
+
+def cmd_health(args):
+    from .health import diagnose, repair
+    from .health_report import overview, terminal
+
+    if args.command == "repair":
+        result = repair(args.plan, args.recommendations, args.approve, apply=args.apply, out=args.out)
+    else:
+        result = diagnose(args.target, plans=args.plan, runs=args.run_dir)
+        if args.out and args.html and Path(args.out).resolve() == Path(args.html).resolve():
+            raise StopRun("Select distinct paths for JSON and HTML")
+        if args.out:
+            json_file(Path(args.out), result)
+        if args.html:
+            write_private(Path(args.html), overview(result))
+    if args.json:
+        emit(result)
+    else:
+        print(terminal(result, details=args.command != "audit"))
+    return 1 if result["status"] == "BLOCKED" else 0
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
@@ -210,10 +231,27 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_doctor(args):
     config = load_settings(args.config, primary=args.primary)
-    result = inventory(config)
+    if args.pair:
+        _, peer = pair(config, required=True)
+        review_model(config, peer)
+    required = list(ADAPTERS) if args.pair or not config.get("primary") else [config["primary"]]
+    result = inventory(config, required)
+    usable = [
+        key
+        for key in required
+        if result[key]["installed"]
+        and not result[key].get("model_error")
+        and not (args.pair and result[key].get("reviewer_error"))
+    ]
+    ready = len(usable) == len(required) if args.pair else bool(usable)
+    result["readiness"] = {
+        "tools": required,
+        "require_both": args.pair,
+        "ready": ready,
+        "login_verified": False,
+    }
     emit(result)
-    required = [config["primary"]] if config.get("primary") else ADAPTERS
-    return 0 if any(result[name]["installed"] for name in required) else 1
+    return 0 if ready else 1
 
 
 def cmd_quota(args):
@@ -313,7 +351,44 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("doctor", help="Check installed tools and their reported capabilities")
     common(d)
     add_primary(d)
+    d.add_argument("--pair", action="store_true", help="Require both tools for a paired review")
     d.set_defaults(func=cmd_doctor)
+
+    for name, help_text in (
+        ("audit", "Inspect local plans, roles, test imports and selected run evidence"),
+        ("prescribe", "Prioritize findings and list reviewable fixes for a plan"),
+    ):
+        diag = sub.add_parser(name, help=help_text)
+        diag.add_argument("target", nargs="?", default=".", help="Plan JSON or project folder")
+        diag.add_argument(
+            "--plan", action="append", default=[], help="Additional plan stored outside the project"
+        )
+        diag.add_argument(
+            "--run-dir", action="append", default=[], help="Explicit checked run to match by plan digest"
+        )
+        diag.add_argument("--out", help="New private JSON report")
+        diag.add_argument("--html", help="New offline HTML overview with names and paths omitted")
+        diag.add_argument("--json", action="store_true")
+        diag.set_defaults(func=cmd_health)
+
+    fix = sub.add_parser("repair", help="Preview or save selected plan changes to a new file")
+    fix.add_argument("plan")
+    fix.add_argument(
+        "--from", required=True, dest="recommendations", help="Reviewed JSON report from prescribe"
+    )
+    fix.add_argument(
+        "--approve",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="One proposal ID to approve, repeatable",
+    )
+    fix.add_argument(
+        "--apply", action="store_true", help="Save explicitly approved changes after checking the plan"
+    )
+    fix.add_argument("--out", help="New plan JSON. The original is preserved")
+    fix.add_argument("--json", action="store_true")
+    fix.set_defaults(func=cmd_health)
 
     q = sub.add_parser("quota", help="Read limits, serve a local dashboard, or open the desktop widget")
     common(q)
@@ -400,6 +475,7 @@ def main(argv: list[str] | None = None) -> int:
     except (
         BlueprintValidationError,
         ValueError,
+        RecursionError,
         TypeError,
         KeyError,
         IndexError,

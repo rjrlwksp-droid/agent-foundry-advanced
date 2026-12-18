@@ -83,6 +83,11 @@ class Native(unittest.TestCase):
                     },
                     observed_files=["src/api/a.py"] if self.observe else [],
                 )
+                if getattr(self, "review_error", None):
+                    rep["structured_output"] = {
+                        "verdict": "fail",
+                        "findings": [{"severity": "major", "evidence": self.review_error}],
+                    }
             (folder / "report.json").write_text(json.dumps(rep), encoding="utf-8")
         return {"returncode": 0, "duration_sec": 0, "stdout": "{}", "stderr": ""}
 
@@ -183,6 +188,27 @@ class Native(unittest.TestCase):
         self.gate, self.code = '{"gate":"fail"}', 1
         self.assertEqual(self.execute()["status"], "failed")
         self.assertEqual(len(self.calls), 3)
+
+    def test_known_crash_stops_before_retry(self):
+        self.gate, self.code, self.review_error = '{"gate":"fail"}', 1, "process stopped with SIGSEGV"
+        result = self.execute(max_retries=1)
+        self.assertEqual(result["gates"][0]["retry_stopped"], "environment_crash")
+        self.assertEqual(len(self.calls), 3)
+
+    def test_empty_failure_evidence_is_not_a_retry_instruction(self):
+        report = self.demo / "report.json"
+        report.write_text(json.dumps({"structured_output": {"verdict": "fail", "findings": []}}))
+        self.assertEqual(runner._retry_blocker(self.demo, {}), "missing_failure_evidence")
+
+    def test_repeated_unchanged_output_stops_before_another_critic(self):
+        self.gate, self.code, self.review_error = '{"gate":"fail"}', 1, "unchanged mismatch"
+        output = self.demo / "src/api/a.py"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text("same contents", encoding="utf8")
+        result = self.execute(max_retries=1)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["gates"][0]["retry_stopped"], "no_progress")
+        self.assertEqual(len(self.calls), 4)
 
     def test_no_report(self):
         self.with_report = False

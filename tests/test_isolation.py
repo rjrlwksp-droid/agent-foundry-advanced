@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 import threading
 import unittest
 from pathlib import Path
@@ -9,7 +10,7 @@ from unittest.mock import patch
 
 import test_candidate
 
-from agent_foundry import candidate, runner
+from agent_foundry import candidate, health, runner
 from agent_foundry.planner import plan_from_intent
 from agent_foundry.runtime import StopRun, load_settings
 
@@ -99,6 +100,14 @@ class Isolated(unittest.TestCase):
                     f.write(f.policy, json.dumps(f.rules) + "\n")
             detail.update(applied_files=[rel], applied_to_workspace=True)
         else:
+            packet = Path(cmd[cmd.index("--prompt-file") + 1]).read_text(encoding="utf8")
+            evidence = json.loads((f.log / "review_checks.json").read_bytes())
+            self.assertIn(json.dumps(evidence, ensure_ascii=False, sort_keys=True), packet)
+            self.assertNotIn("sys.exit", packet)
+            self.assertEqual(evidence["status"], "passed")
+            self.assertEqual(evidence["files"], sorted(self.values))
+            self.assertEqual(evidence["checks"], [{"check": 1, "exit": 0}])
+            self.assertEqual(candidate.ref(repo), evidence["head"])
             if self.mistake == "model":
                 detail["observed_model"] = "unapproved-version"
             report = Path(cmd[cmd.index("--critic-of") + 1]) / "report.json"
@@ -117,6 +126,7 @@ class Isolated(unittest.TestCase):
         f = self.fixture
         with (
             patch.object(candidate, "model_ids", return_value=["carbon-high"]),
+            patch.object(candidate, "program", side_effect=lambda name, override: [name]),
             patch.object(runner, "_run_subprocess", side_effect=self.fake),
         ):
             result = candidate.controlled_run(self.plan, self.config, f.repo, **self.options)
@@ -165,7 +175,18 @@ class Isolated(unittest.TestCase):
         f = self.fixture
         self.assertIn(b"diff --git", (f.log / "changes.patch").read_bytes())
         self.assertEqual(receipt, candidate.verify_run(f.log, f.repo, f.policy))
+        proof = json.loads((f.log / "review_checks.json").read_bytes())
+        self.assertEqual((proof["head"], proof["tree"]), (receipt["head"], receipt["tree"]))
+        plan_file = f.base_dir / "plan.json"
+        f.write(plan_file, json.dumps(self.plan))
+        matched = health.diagnose(plan_file, runs=[f.log, f.log])
+        self.assertEqual(matched["evidence"], {"accepted": 1, "duplicates": 1, "rejected": 0})
+        self.assertGreater(matched["plans"][0]["runtime"], 0)
+        f.write(plan_file, json.dumps({**self.plan, "goal": "another goal"}))
+        self.assertEqual(health.diagnose(plan_file, runs=[f.log])["evidence"]["rejected"], 1)
+        f.write(plan_file, json.dumps(self.plan))
         (f.log / "changes.patch").write_bytes(b"modified")
+        self.assertEqual(health.diagnose(plan_file, runs=[f.log])["evidence"]["rejected"], 1)
         with self.assertRaisesRegex(StopRun, "patch changed"):
             candidate.verify_run(f.log, f.repo, f.policy)
         self.assertEqual(f.git("status", "--porcelain"), "")
@@ -183,7 +204,70 @@ class Isolated(unittest.TestCase):
         receipt = self.execute()
         self.assertEqual(receipt["status"], "ESCALATE")
         self.assertIn("check 1 failed", receipt["reason"])
+        self.assertEqual(self.reviewed, [])
+        self.assertEqual(
+            json.loads((self.fixture.log / "review_checks.json").read_bytes())["status"], "failed"
+        )
         self.assertFalse((self.fixture.log / "changes.patch").exists())
+
+    def test_preflight_failure_starts_no_workers(self):
+        f = self.fixture
+        f.write(
+            f.policy,
+            json.dumps(
+                {**f.rules, "preflight_checks": [[sys.executable, "-I", "-c", "raise SystemExit(7)"]]}
+            ),
+        )
+        result = self.execute()
+        self.assertEqual(result["status"], "ESCALATE")
+        self.assertIn("check 1 failed (7)", result["reason"])
+        self.assertFalse((f.log / "workers").exists())
+        self.assertFalse((f.log / "changes.patch").exists())
+
+    def test_required_checks_repeat_before_export(self):
+        f = self.fixture
+        marker = f.base_dir / "seen"
+        probe = f"from pathlib import Path; f=Path({str(marker)!r}); before=f.exists(); f.touch(); raise SystemExit(9 if before else 0)"
+        f.write(f.policy, json.dumps({**f.rules, "checks": [[sys.executable, "-I", "-c", probe]]}))
+        receipt = self.execute()
+        self.assertEqual(self.reviewed, [self.values, self.values])
+        self.assertEqual(receipt["status"], "ESCALATE")
+        self.assertIn("check 1 failed (9)", receipt["reason"])
+        self.assertFalse((f.log / "changes.patch").exists())
+
+    def test_preflight_bound_to_source_and_receipt(self):
+        f = self.fixture
+        f.write(
+            f.policy, json.dumps({**f.rules, "preflight_checks": [[sys.executable, "-I", "-c", "pass"]]})
+        )
+        result = self.execute()
+        self.assertEqual(result["status"], "CHECKED")
+        first = f.log / "preflight.json"
+        self.assertEqual(json.loads(first.read_bytes())["head"], result["base"])
+        self.assertEqual(result, candidate.verify_run(f.log, f.repo, f.policy))
+        plan_file = f.base_dir / "approved-plan.json"
+        f.write(plan_file, json.dumps(self.plan))
+        self.assertEqual(health.diagnose(plan_file, runs=[f.log])["evidence"]["accepted"], 1)
+        first.write_bytes(b"{}")
+        self.assertEqual(health.diagnose(plan_file, runs=[f.log])["evidence"]["rejected"], 1)
+        with self.assertRaisesRegex(StopRun, "Preflight evidence changed"):
+            candidate.verify_run(f.log, f.repo, f.policy)
+
+    def test_tampered_review_evidence_is_rejected(self):
+        f = self.fixture
+        self.assertEqual(self.execute()["status"], "CHECKED")
+        (f.log / "review_checks.json").write_text("{}", encoding="utf8")
+        with self.assertRaisesRegex(StopRun, "evidence changed"):
+            candidate.verify_run(f.log, f.repo, f.policy)
+
+    def test_missing_tool_before_dispatch(self):
+        with (
+            patch.object(candidate, "program", side_effect=StopRun("Tool missing")),
+            patch.object(runner, "_run_subprocess", side_effect=AssertionError),
+            self.assertRaisesRegex(StopRun, "Tool missing"),
+        ):
+            candidate.controlled_run(self.plan, self.config, self.fixture.repo, **self.options)
+        self.assertFalse(self.fixture.log.exists())
 
     def test_extra_file(self):
         self.mistake = "extra"

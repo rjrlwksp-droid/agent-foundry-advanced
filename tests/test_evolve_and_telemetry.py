@@ -15,6 +15,7 @@ from agent_foundry.evolve import (
 )
 from agent_foundry.planner import plan_from_intent
 from agent_foundry.runner import execute_plan
+from agent_foundry.telemetry import new_trace_id, record_audit_event
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MOCK_ASSEMBLE = r"""import json, sys
@@ -34,6 +35,15 @@ if cmd == "gate":
 
 
 class TestEvolveAndTelemetry(unittest.TestCase):
+    def test_caller_cannot_replace_the_assigned_trace_with_event_fields(self):
+        trace = new_trace_id()
+        other = new_trace_id()
+        self.assertNotEqual(trace, other)
+        self.assertRegex(trace, r"^[a-f0-9]{32}$")
+        row = record_audit_event(None, trace, "check", timestamp="not-a-real-time", attempt=0)
+        self.assertEqual((row["trace_id"], row["event"], row["attempt"]), (trace, "check", 0))
+        self.assertNotEqual(row["timestamp"], "not-a-real-time")
+
     def test_runner_writes_trace_id_and_audit_log(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

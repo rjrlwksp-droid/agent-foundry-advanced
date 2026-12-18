@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .assembler_bridge import check_assembly_invariants
+from .blueprint import infer_family
 
 ARCHETYPE_LABELS: dict[str, str] = {
     "minimalist-loop": "Minimalist Loop",
@@ -23,14 +24,16 @@ DECL_QUALITY_RES: dict[str, re.Pattern[str]] = {
     "has_role_or_goal": re.compile(
         r"(?i)(description\s*=|description\s*:|name\s*=|역할|목표|role|purpose|you are|너는)"
     ),
-    "has_io_contract": re.compile(r"(?i)(output|schema|json|형식|출력|입력|format|contract|반환|필드)"),
+    "has_io_contract": re.compile(
+        r"(?i)(output|schema|json|형식|출력|입력|format|contract|계약|반환|필드)"
+    ),
     "has_bounds_or_rules": re.compile(
         r"(?i)(금지|반드시|never|must not|limit|max|상한|원칙|rule|제약|guardrail|조건)"
     ),
     "has_model_or_tools": re.compile(
         r"(?i)(model\s*=|model\s*:|tools\s*=|tools\s*:|allowed_tools|mcp|sandbox|reasoning_effort|effort)"
     ),
-    "has_verification": re.compile(r"(?i)(검증|verify|test|check|증거|근거|eval|critic|pass|fail)"),
+    "has_verification": re.compile(r"(?i)(검증|테스트|verify|test|check|증거|근거|eval|critic|pass|fail)"),
 }
 
 SECRET_RE = re.compile(
@@ -117,11 +120,14 @@ def _score_plan_agent(
     secret_hit = bool(SECRET_RE.search(json.dumps(agent, ensure_ascii=False)))
 
     has_io = bool(io_c.get("input_schema") and io_c.get("output_schema"))
-    has_verif = bool(agent.get("verification_commands"))
+    has_verif = bool(agent.get("verification_commands")) and not any(
+        re.search(r"\|\|\s*(?:true\b|exit\s+0\b)", cmd, re.IGNORECASE)
+        for cmd in agent.get("verification_commands", [])
+    )
     if not has_io:
         warnings.append("입출력 스키마 계약 누락")
     if not has_verif:
-        warnings.append("완료 검증 명령 누락")
+        warnings.append("완료 검증 명령이 없거나 오류를 무시하도록 설정됨")
 
     contract_checks = [
         {"id": "io_contract", "label": "입출력 계약", "weight": 12, "status": "PASS" if has_io else "FAIL"},
@@ -240,7 +246,7 @@ def _score_plan_agent(
             "id": "evolve_history",
             "label": "회고·진화 이력",
             "weight": 8,
-            "status": "PASS" if evo_count >= 1 else ("WARN" if spawns >= 1 else "FAIL"),
+            "status": "PASS" if spawns and evo_count >= 1 else ("WARN" if spawns >= 1 else "FAIL"),
         },
     ]
 
@@ -322,10 +328,11 @@ def check_plan_ready(
     blueprint: dict[str, Any],
     *,
     ledger_path: str | Path | None = None,
+    verified_stats: dict[str, dict[str, int]] | None = None,
 ) -> dict[str, Any]:
     """Pre-spawn agent-doctor gate: blocks spawning on collisions, self-critique, or missing bounds/contracts."""
     invariants = check_assembly_invariants(blueprint)
-    ledger_stats = load_ledger_stats(ledger_path)
+    ledger_stats = load_ledger_stats(ledger_path) if verified_stats is None else verified_stats
     agent_reports = [
         _score_plan_agent(ag, blueprint, ledger_stats, invariants) for ag in blueprint["agents"]
     ]
@@ -336,12 +343,27 @@ def check_plan_ready(
     avg_runtime = round(
         sum(r["runtime_proof_score"] for r in agent_reports) / max(1, len(agent_reports)), 1
     )
-    gate_passed = bool(invariants["passed"] and all(r["design_gate_passed"] for r in agent_reports))
+    # The complete shared brief is sent to workers. A check of each role alone misses the goal.
+    blockers = []
+    if SECRET_RE.search(json.dumps(blueprint, ensure_ascii=False)):
+        blockers.append("secret_hygiene")
+    if any(
+        a["model"] != "default" and a["family"] != infer_family(a["backend"], a["model"])
+        for a in blueprint["agents"]
+    ):
+        blockers.append("identity")
+    gate_passed = bool(
+        agent_reports
+        and not blockers
+        and invariants["passed"]
+        and all(r["design_gate_passed"] for r in agent_reports)
+    )
 
     return {
         "checked_at": dt.datetime.now(tz=dt.timezone.utc).isoformat(),
         "project_name": blueprint["project_name"],
         "gate_passed": gate_passed,
+        "plan_blockers": blockers,
         "summary": {
             "agent_count": len(agent_reports),
             "skill_count": len(blueprint["skills"]),

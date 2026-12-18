@@ -52,9 +52,9 @@ def select_model(wanted: str, ids: list[str]) -> str:
     raise StopRun(f"Requested AGY model {wanted!r} is unavailable. No substitution was made")
 
 
-def inventory(config: dict) -> dict:
+def inventory(config: dict, selected=None) -> dict:
     out = {}
-    for name in ADAPTERS:
+    for name in selected if selected is not None else ADAPTERS:
         try:
             with tempfile.TemporaryDirectory(prefix="foundry-info-") as wd:
                 code, version, _ = invoke([*cli(name, config), "--version"], cwd=Path(wd), seconds=15)
@@ -62,17 +62,24 @@ def inventory(config: dict) -> dict:
             out[name] = {"installed": code == 0, "version": value[0] if value else None}
         except (StopRun, OSError, subprocess.SubprocessError):
             out[name] = {"installed": False}
-    if out["agy"]["installed"]:
+    if out.get("agy", {}).get("installed"):
         try:
             ids = model_ids(config)
             out["agy"]["models"] = ids
+            if config["agy"].get("model"):
+                try:
+                    out["agy"]["model"] = select_model(config["agy"]["model"], ids)
+                except StopRun as e:
+                    out["agy"]["model_error"] = str(e)
             if pair(config)[1] == "agy" and config.get("reviewer"):
                 out["agy"]["reviewer"] = select_model(review_model(config, "agy"), ids)
         except StopRun as e:
             out["agy"]["reviewer_error"] = str(e)
         except (OSError, subprocess.SubprocessError):
             out["agy"]["reviewer_error"] = "AGY catalog unavailable"
-    if out["codex"]["installed"]:
+        if config["agy"].get("model") and "models" not in out["agy"]:
+            out["agy"]["model_error"] = "AGY catalog unavailable"
+    if out.get("codex", {}).get("installed"):
         try:
             with tempfile.TemporaryDirectory(prefix="foundry-info-") as wd:
                 code, flags, _ = invoke(

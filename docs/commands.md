@@ -16,7 +16,17 @@ python -m venv ..\afa-env
 
 On Linux or macOS, use `python3 -m venv ../afa-env`, then `../afa-env/bin/python -m pip install .` and `../afa-env/bin/afa`. Use the same OS environment for Python, Git and worker CLIs. A Windows npm shim on a WSL path is not a Linux installation. Monitoring a separate WSL login from Windows is independent of worker execution.
 
-Run `afa doctor` to read CLI versions, Codex image feature availability and the AGY model catalog. It cannot confirm that a model will answer, that a subscription covers a request or that an image tool will create a file. Run `afa --help` or a subcommand with `--help` for exact flags.
+Run `afa doctor` for the adapter inventory, including versions, Codex image feature availability and the AGY model catalog. Add `--primary TOOL` for just one adapter. With `--primary TOOL --pair` both must be available. An explicit model is checked against the AGY catalog when applicable. It cannot confirm that a model will answer, that a subscription covers a request or that an image tool will create a file. Run `afa --help` or a subcommand with `--help` for exact flags.
+
+## Local project checks
+
+```sh
+afa audit . --plan examples/parallel_refactor_plan.json
+afa prescribe ../plan.json --out ../advice.json
+afa repair ../plan.json --from ../advice.json
+```
+
+The last command previews a revision. See [project health and approvals](health.md) for applying specific changes to a new file and matching run evidence. [Host plugins](plugins.md) use the same CLI.
 
 ## Prompt routing
 
@@ -100,7 +110,7 @@ The default `subscription-only` policy removes common API key and endpoint overr
 Use this path for parallel writes that should reach a single integration point. It works best for small, clean Git repositories with a named branch, regular tracked files and self-contained tests. Keep plans, policies, tooling and output directories outside the repository.
 
 1. Obtain and review [llm-assemble](https://github.com/Dominic-DK/llm-assemble/tree/dd9c3e10ddada7e0c78e95108e3ff981c7e8c91f) separately. The adapter was tested against the `gate` interface of that revision. Its full `run` command invokes its own backend CLIs and uses its own isolation. Pass a trusted `--assemble-script`, an `assemble_script` setting or the `AGENT_FOUNDRY_ASSEMBLE_SCRIPT` environment variable. The conventional default location is `~/.agents/skills/llm-assemble/scripts/assemble.py`. No dependency is downloaded automatically.
-2. Define a trusted policy file containing disjoint write scope and one or more required checks. Review [this Python example](../examples/policy.json). Adapt the test command and interpreter to the project. Test discovery that runs zero tests should fail. Use an absolute interpreter when environments differ.
+2. Define a trusted policy file containing disjoint write scope and one or more required checks. Review [this Python example](../examples/policy.json). Adapt the test command and interpreter to the project. Optional `preflight_checks` run once on the starting tree. Mandatory `checks` run before independent review and again before patch export, each phase in a fresh directory. Test discovery that runs zero tests should fail. Use an absolute interpreter when environments differ.
 3. Create a plan and review its paths, roles, models, prompts and shared contracts. The CLI plans offline. The two `--owned` arguments below give a different builder to each subtree. `--with-scout` adds a preliminary inspection stage. For this example, save one of the configurations above as `../tools.json` and set `agy.model` to an available ID if AGY is the writer or no explicit AGY reviewer was selected. The offline planner records your choices. Recreate the plan to change its backends. No model runs until the live step.
 
 ```sh
@@ -149,6 +159,6 @@ Pass `--config PATH` to the relevant command. No file is automatically loaded fr
 
 Prompt runs can use `--run-dir PATH` to choose an unused location outside the workspace. Without one, reader and image runs create a private temporary results directory. Copy important outputs before OS cleanup. Solo text prints to stdout. `--json` returns a machine-readable object. Outputs can contain prompts, paths, generated files, CLI logs and model replies. Keep them private.
 
-Successful commands return 0. A failed run, failed check or partial one-shot quota read returns 1. The `doctor` command returns 1 if the selected tool is missing, or if no supported tool is installed when the choice is open. Inspect the reported model and feature details separately. Invalid requests or unmet prerequisites usually return 2. Use the result status alongside the exit code. `REVIEW` always requires human interpretation.
+Successful commands return 0. A failed run, failed check or partial one-shot quota read returns 1. `doctor` returns 1 if a required tool or selected catalog entry is unavailable. With no tool chosen it needs one available adapter. It does not validate login. `audit` and `prescribe` return 1 for `BLOCKED` and 0 for `REVIEW` or `READY`. A completed `repair` preview returns 0, even when it identifies more work. Invalid requests or unmet prerequisites usually return 2. Use the result status alongside the exit code. `REVIEW` always requires human interpretation.
 
 The upstream `status`, `materialize` and `evolve` commands remain available. Materialization writes project modules. Promoting a module copies it into the installed library. Evolution analysis reads local run logs and writes a plan only if explicitly requested. Use them on trusted inputs. They do not automatically execute at startup.

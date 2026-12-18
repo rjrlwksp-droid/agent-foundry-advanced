@@ -7,18 +7,19 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
 from .assembler_bridge import DEFAULT_ASSEMBLE_SCRIPT
-from .blueprint import infer_family
+from .blueprint import infer_family, plan_digest
 from .doctor_gate import check_plan_ready
 from .providers import model_ids, select_model
 from .roles import ADAPTERS, pair, review_model
 from .runner import execute_plan
-from .runtime import StopRun, json_file, new_run, program, read_json
-from .verify_candidate import safe_rel, snapshot, verify
+from .runtime import StopRun, json_file, load_object, new_run, program, read_json
+from .verify_candidate import check_commands, run_checks, safe_rel, snapshot, verify
 
 
 def git(repo: Path, *args: str, payload=None) -> bytes:
@@ -106,8 +107,11 @@ def safe_file(root: Path, rel: str) -> Path:
 
 
 class Candidate:
-    def __init__(self, source: Path, run: Path, plan: dict):
+    def __init__(self, source: Path, run: Path, plan: dict, policy=None, raw_policy=None):
         self.source, self.run = source, run
+        self.policy, self.raw_policy = policy, raw_policy
+        self.review_evidence = None
+        self.preflight_evidence = None
         self.target, self.base = clean_source(source)
         self.branch = "foundry/candidate-" + self.base[:10]
         if self.target == self.branch:
@@ -125,6 +129,49 @@ class Candidate:
     def pin(self):
         if clean_source(self.source) != (self.target, self.base) or ref(self.repo) != self.tip:
             raise StopRun("Source or candidate changed during execution")
+        if self.policy and self.policy.read_bytes() != self.raw_policy:
+            raise StopRun("Policy changed during the run")
+
+    def _checks(self, key, filename):
+        self.pin()
+        tree = ref(self.repo, self.tip + "^{tree}")
+        commands = json.loads(self.raw_policy)[key]
+        evidence = {
+            "head": self.tip,
+            "tree": tree,
+            "files": sorted(self.owners),
+            "checks": [],
+            "status": "failed",
+        }
+        try:
+            with tempfile.TemporaryDirectory(prefix="afa-check-") as tmp:
+                dest = Path(tmp) / "subject"
+                dest.mkdir()
+                snapshot(lambda *args, **kw: git(self.repo, *args, **kw), tree, dest)
+                run_checks(commands, dest, tmp, evidence["checks"])
+            self.pin()
+            evidence["status"] = "passed"
+        finally:
+            json_file(self.run / filename, evidence)
+        return evidence
+
+    def preflight(self):
+        if self.raw_policy and "preflight_checks" in json.loads(self.raw_policy):
+            self.preflight_evidence = self._checks("preflight_checks", "preflight.json")
+
+    def before_review(self):
+        """Check the combined tree once, before any independent reader receives it."""
+        if self.review_evidence is None:
+            if not self.owners or self.tip == self.base:
+                raise StopRun("No integrated changes to review")
+            self.review_evidence = self._checks("checks", "review_checks.json")
+        self.pin()
+        if (
+            self.review_evidence["head"] != self.tip
+            or read_json(safe_file(self.run, "review_checks.json")) != self.review_evidence
+        ):
+            raise StopRun("Review evidence changed")
+        return self.review_evidence
 
     def slot(self, agent):
         """Each worker receives exactly the same input within its stage."""
@@ -225,6 +272,10 @@ class Candidate:
 
 def _planned_models(plan: dict, config: dict, dry: bool) -> None:
     available = None
+    if not dry:
+        for backend in sorted({worker["backend"] for worker in plan["agents"]}):
+            name = next((key for key, spec in ADAPTERS.items() if spec.backend == backend), backend)
+            program(name, config.get(name, {}).get("executable"))
     for worker in plan["agents"]:
         # Only explicit operator configuration chooses an executable.
         worker.pop("_cli_executable", None)
@@ -280,7 +331,7 @@ def verify_run(location, workspace, policy):
     repo = root / "candidate"
     info = safe_file(root, "receipt.json")
     raw = info.read_bytes()
-    saved = json.loads(raw)
+    saved = load_object(raw)
     if saved.get("status") != "CHECKED" or Path(saved["candidate"]) != repo or repo.resolve() != repo:
         raise StopRun("A checked local candidate is required")
     if Path(saved["source"]) != source or rules.is_relative_to(source) or rules.is_relative_to(root):
@@ -296,6 +347,19 @@ def verify_run(location, workspace, policy):
             for p, k in ((rules, "policy_sha256"), (summary, "summary_sha256"), (changes, "patch_sha256"))
         ):
             raise StopRun("Policy, receipt, summary or patch changed")
+        report = load_object(summary.read_bytes())
+        if "plan_sha256" in report or "review_sha256" in saved:
+            proof = safe_file(root, "review_checks.json").read_bytes()
+            if hashlib.sha256(proof).hexdigest() != saved.get("review_sha256"):
+                raise StopRun("Review evidence changed")
+            if report.get("plan_sha256") != saved.get("plan_sha256") or report.get(
+                "review_checks"
+            ) != load_object(proof):
+                raise StopRun("Run evidence does not match the receipt")
+            if "preflight_checks" in load_object(rules.read_bytes()):
+                first = safe_file(root, "preflight.json").read_bytes()
+                if hashlib.sha256(first).hexdigest() != saved.get("preflight_sha256"):
+                    raise StopRun("Preflight evidence changed")
         if changes.read_bytes() != patch_bytes(repo, saved["base"], saved["head"]):
             raise StopRun("The export differs from the checked candidate")
         git(source, "apply", "--check", "--binary", "--", str(changes))
@@ -329,6 +393,7 @@ def controlled_run(
 ) -> dict:
     """Prepare a private candidate. No commit is created in the caller's repository."""
     plan = deepcopy(plan)
+    plan_sha = plan_digest(plan)
     if not check_plan_ready(plan)["gate_passed"]:
         raise StopRun("Invalid blueprint. Run check for details")
     writers = [a for a in plan["agents"] if a["mode"] == "write"]
@@ -358,13 +423,12 @@ def controlled_run(
         if policy.is_relative_to(workspace):
             raise StopRun("Keep checks outside the project under review")
         raw_policy = policy.read_bytes()
-        rules = json.loads(raw_policy)
+        rules = load_object(raw_policy)
         if not isinstance(rules, dict) or not isinstance(rules.get("checks"), list) or not rules["checks"]:
             raise StopRun("Required checks missing")
-        if not all(
-            isinstance(c, list) and c and all(isinstance(x, str) and x for x in c) for c in rules["checks"]
-        ):
-            raise StopRun("Provide checks as lists of arguments")
+        check_commands(rules["checks"])
+        if "preflight_checks" in rules:
+            check_commands(rules["preflight_checks"])
         if not isinstance(rules.get("scope"), list) or not rules["scope"]:
             raise StopRun("Policy scope missing")
         scopes = [safe_rel(s) for s in rules["scope"]]
@@ -372,11 +436,14 @@ def controlled_run(
             raise StopRun("Declared write scope exceeds policy")
     _planned_models(plan, config, dry)
     run = new_run(location, workspace)
-    candidate = None if dry else Candidate(workspace, run, plan)
+    candidate = None if dry else Candidate(workspace, run, plan, policy if raw_policy else None, raw_policy)
     repo = candidate.repo if candidate else workspace
     # Never pass the original absolute working path as an instruction to the workers.
     plan["workspace_root"] = "."
     try:
+        if candidate:
+            candidate.plan_sha = plan_sha
+            candidate.preflight()
         summary = execute_plan(
             plan,
             repo,
@@ -403,6 +470,7 @@ def controlled_run(
             "candidate": str(repo),
             "branch": candidate.branch,
             "trace_id": summary["trace_id"],
+            "plan_sha256": plan_sha,
             "merged": False,
         }
         candidate.pin()
@@ -426,9 +494,25 @@ def controlled_run(
             )
             candidate.pin()
             receipt.update(common)
+            proof = candidate.before_review()
+            if proof["tree"] != receipt["tree"] or proof != summary.get("review_checks"):
+                raise StopRun("Final tree differs from the reviewed tree")
             export = patch_bytes(repo, candidate.base, candidate.tip)
             git(workspace, "apply", "--check", "--binary", "-", payload=export)
             candidate.pin()
+            for kind, filename, expected in (
+                ("summary", "run_summary.json", summary),
+                ("review", "review_checks.json", proof),
+                ("preflight", "preflight.json", candidate.preflight_evidence),
+            ):
+                if expected is None:
+                    continue
+                payload = safe_file(run, filename).read_bytes()
+                key = f"{kind}_sha256"
+                sha = hashlib.sha256(payload).hexdigest()
+                if load_object(payload) != expected or receipt.get(key, sha) != sha:
+                    raise StopRun("Run evidence changed before export")
+                receipt[key] = sha
             output = run / "changes.patch"
             with output.open("xb") as handle:
                 handle.write(export)

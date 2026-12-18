@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
 from typing import Any
+
+from .runtime import load_object
 
 VALID_GEARS = ("ephemeral", "modular")
 VALID_EXECUTION_MODES = ("workflow", "persistent", "subagent", "hybrid")
@@ -58,6 +61,12 @@ def infer_family(backend: str, model: str) -> str:
     return "google"
 
 
+def plan_digest(plan: dict) -> str:
+    """Identify the normalized plan before runtime overrides or catalog resolution."""
+    canonical = json.dumps(plan, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def normalize_blueprint(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Validate and normalize a blueprint dictionary. Returns (normalized, errors)."""
     errors: list[str] = []
@@ -67,9 +76,9 @@ def normalize_blueprint(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
     project_name = str(raw.get("project_name", "")).strip()
     goal = str(raw.get("goal", "")).strip()
     domain = str(raw.get("domain", "general")).strip() or "general"
-    if not project_name:
+    if not project_name or not isinstance(raw.get("project_name"), str):
         errors.append("project_name is required.")
-    if not goal:
+    if not goal or not isinstance(raw.get("goal"), str):
         errors.append("goal is required.")
 
     gear = str(raw.get("gear", "modular")).strip()
@@ -150,7 +159,7 @@ def normalize_blueprint(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
             errors.append(f"agents[{idx}] must be an object.")
             continue
         aid = str(ag.get("id", "")).strip()
-        if not SLUG_RE.match(aid):
+        if not isinstance(ag.get("id"), str) or ag["id"] != aid or not SLUG_RE.fullmatch(aid):
             errors.append(f"agents[{idx}].id must match {SLUG_RE.pattern}, got {aid!r}.")
         elif aid in agent_ids:
             errors.append(f"duplicate agent id: {aid}")
@@ -164,7 +173,7 @@ def normalize_blueprint(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
         if kind not in VALID_AGENT_KINDS:
             errors.append(f"agent {aid}: invalid kind {kind!r}.")
 
-        backend = str(ag.get("backend", "codex-exec")).strip()
+        backend = str(ag.get("backend", "")).strip()
         if backend not in VALID_BACKENDS:
             errors.append(f"agent {aid}: invalid backend {backend!r}.")
 
@@ -190,6 +199,23 @@ def normalize_blueprint(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
         io_contract = ag.get("io_contract") if isinstance(ag.get("io_contract"), dict) else {}
         bounds = ag.get("bounds") if isinstance(ag.get("bounds"), dict) else {}
         observability = ag.get("observability") if isinstance(ag.get("observability"), dict) else {}
+        for field in ("backend", "model", "family", "summary", "mode"):
+            if field in ag and not isinstance(ag[field], str):
+                errors.append(f"agents[{idx}].{field} must be a string.")
+        for obj, fields in (
+            (io_contract, ("input_schema", "output_schema")),
+            (observability, ("log_path", "recovery_policy")),
+        ):
+            for field in fields:
+                if field in obj and not isinstance(obj[field], str):
+                    errors.append(f"agents[{idx}].{field} must be a string.")
+        for field, items in (
+            ("forbidden_actions", bounds.get("forbidden_actions", [])),
+            ("verification_commands", ag.get("verification_commands", [])),
+            ("owned_paths", ag.get("owned_paths", [])),
+        ):
+            if not isinstance(items, list) or any(not isinstance(v, str) for v in items):
+                errors.append(f"agents[{idx}].{field} must be a list of strings.")
         verif_cmds = [str(c).strip() for c in ag.get("verification_commands", []) if str(c).strip()]
         critic_of = ag.get("critic_of")
         if critic_of is not None:
@@ -228,7 +254,7 @@ def normalize_blueprint(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
                 },
                 "verification_commands": verif_cmds,
                 "critic_of": critic_of,
-                "has_unit_test": bool(ag.get("has_unit_test", False)),
+                "has_unit_test": ag.get("has_unit_test") is True,
             }
         )
 
@@ -258,6 +284,8 @@ def normalize_blueprint(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
             errors.append(f"stages[{idx}] must be an object.")
             continue
         st_id = str(st.get("id", f"stage-{idx + 1:02d}")).strip()
+        if "parallel" in st and type(st["parallel"]) is not bool:
+            errors.append(f"stage {st_id}: parallel must be a boolean.")
         st_agents = [str(a).strip() for a in st.get("agent_ids", []) if str(a).strip()]
         for aid in st_agents:
             if aid not in agent_ids:
@@ -316,8 +344,8 @@ def load_and_validate_blueprint(
 ) -> tuple[dict[str, Any], list[str]]:
     bp_path = Path(path)
     try:
-        raw = json.loads(bp_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        raw = load_object(bp_path.read_bytes())
+    except (OSError, ValueError, RecursionError) as exc:
         raise BlueprintValidationError(f"Failed to read blueprint {bp_path}: {exc}") from exc
 
     normalized, errors = normalize_blueprint(raw)
@@ -403,7 +431,7 @@ def make_starter_blueprint(project_name: str = "sample-agent-team") -> dict[str,
                 },
                 "verification_commands": ["python3 -m unittest tests/test_core.py"],
                 "critic_of": None,
-                "has_unit_test": True,
+                "has_unit_test": False,
             },
             {
                 "id": "cross-critic",
@@ -435,7 +463,7 @@ def make_starter_blueprint(project_name: str = "sample-agent-team") -> dict[str,
                 },
                 "verification_commands": ["assemble.py gate --builder worker-core --critic critic-core"],
                 "critic_of": "core-builder",
-                "has_unit_test": True,
+                "has_unit_test": False,
             },
         ],
         "stages": [

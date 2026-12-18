@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import concurrent.futures
 import datetime as dt
+import hashlib
 import json
 import logging
+import re
 import subprocess
 import sys
 import time
@@ -15,7 +17,7 @@ from typing import Any
 from .assembler_bridge import DEFAULT_ASSEMBLE_SCRIPT, RUN_POLICY, _render_six_field_packet
 from .doctor_gate import check_plan_ready
 from .registry import DEFAULT_LIBRARY_ROOT, resolve_skill_file
-from .runtime import StopRun, child_environment, invoke
+from .runtime import StopRun, child_environment, invoke, load_object
 from .telemetry import new_trace_id, record_audit_event
 from .verify_candidate import safe_rel
 
@@ -40,7 +42,7 @@ def _load_json_if_exists(path: Path) -> dict[str, Any] | None:
     if not path.is_file() or path.is_symlink() or path.stat().st_size > 8_000_000:
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return load_object(path.read_bytes())
     except (OSError, ValueError):
         return None
 
@@ -168,6 +170,46 @@ def _extract_critic_findings(critic_dir: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _retry_blocker(critic_dir: Path, gate: dict) -> str | None:
+    """Stop before retrying a known environment failure or an invalid review."""
+    report = _load_json_if_exists(critic_dir / "report.json") or {}
+    data = report.get("structured_output")
+    if not isinstance(data, dict) or data.get("verdict") != "fail":
+        return "missing_failure_evidence"
+    detail = json.dumps([data, gate.get("stderr", "")], ensure_ascii=False)
+    if re.search(
+        r"\b(?:SIGSEGV|SIGABRT|EXC_BAD_ACCESS|STATUS_ACCESS_VIOLATION)\b|(?:returncode|exit)[\"\s:=]+-11\b",
+        detail,
+        re.IGNORECASE,
+    ):
+        return "environment_crash"
+    findings = data.get("findings")
+    if not isinstance(findings, list) or not any(
+        isinstance(item, dict) and isinstance(item.get("evidence"), str) and item["evidence"].strip()
+        for item in findings
+    ):
+        return "missing_failure_evidence"
+    return None
+
+
+def _applied_state(root: Path, paths: list[str]):
+    """Fingerprint actual bytes before an optional low-level retry."""
+    files = {}
+    for rel in paths:
+        p = root / safe_rel(rel)
+        if p.is_symlink() or p.resolve() != p.absolute() or (p.exists() and not p.is_file()):
+            raise StopRun("Cannot retry with a linked or invalid output")
+        if p.is_file():
+            digest = hashlib.sha256()
+            with p.open("rb") as stream:
+                for block in iter(lambda: stream.read(65536), b""):
+                    digest.update(block)
+            files[rel] = digest.hexdigest()
+        else:
+            files[rel] = None
+    return files
+
+
 def _spawn_one_agent(
     *,
     plan: dict[str, Any],
@@ -184,6 +226,7 @@ def _spawn_one_agent(
     audit_log_path: Path | None = None,
     trace_id: str | None = None,
     billing: str = "subscription-only",
+    review_checks: dict | None = None,
 ) -> dict[str, Any]:
     aid = agent["id"]
     suffix = f"_retry{attempt}" if attempt > 0 else ""
@@ -194,6 +237,9 @@ def _spawn_one_agent(
     ledger_file = run_dir / "ledger.jsonl"
 
     pkt_text = _render_six_field_packet(plan, stage, agent)
+    if review_checks is not None and agent.get("critic_of"):
+        pkt_text += "\n\nHost checks on the combined tree. Independently inspect the changes.\n"
+        pkt_text += json.dumps(review_checks, ensure_ascii=False, sort_keys=True) + "\n"
     if extra_feedback:
         pkt_text += "\n" + extra_feedback
     pkt_file = packets_dir / f"{stage['id']}_{aid}{suffix}.packet.md"
@@ -434,16 +480,20 @@ def _execute_plan(
             stage_by_agent[aid] = st
 
     builder_dirs: dict[str, Path] = {}
+    builder_changes = {}
     critic_dirs: dict[str, Path] = {}
     executions: list[dict[str, Any]] = []
     stage_failed = False
+    review_checks = None
 
     for st in plan["stages"]:
         if stage_failed:
             break
         st_agents = [agents_by_id[aid] for aid in st["agent_ids"] if aid in agents_by_id]
+        if isolation is not None and not dry_run and any(a.get("critic_of") for a in st_agents):
+            review_checks = isolation.before_review()
 
-        def dispatch(ag, stage=st):
+        def dispatch(ag, stage=st, proof=review_checks):
             destination = isolation.slot(ag) if isolation is not None else ws
             return _spawn_one_agent(
                 plan=plan,
@@ -460,6 +510,7 @@ def _execute_plan(
                 audit_log_path=audit_log_path,
                 trace_id=trace_id,
                 billing=billing,
+                review_checks=proof,
             )
 
         if st.get("parallel") and len(st_agents) > 1 and not dry_run:
@@ -491,6 +542,7 @@ def _execute_plan(
             ag = agents_by_id[r["agent_id"]]
             if ag["mode"] == "write":
                 builder_dirs[ag["id"]] = Path(r["output_dir"])
+                builder_changes[ag["id"]] = r.get("applied_files", [])
             if ag.get("critic_of"):
                 critic_dirs[ag["id"]] = Path(r["output_dir"])
             if r["returncode"] != 0:
@@ -517,6 +569,7 @@ def _execute_plan(
             attempt=0,
         )
         attempt = 0
+        stopped = None
 
         while (
             not dry_run
@@ -525,6 +578,10 @@ def _execute_plan(
             and g_res["output"].get("gate") == "fail"
             and attempt < max_retries
         ):
+            stopped = _retry_blocker(c_dir, g_res)
+            if stopped:
+                break
+            before = _applied_state(ws, builder_changes[target_id])
             attempt += 1
             _record_run_event(
                 audit_log_path,
@@ -556,6 +613,10 @@ def _execute_plan(
             b_dir = Path(b_retry["output_dir"])
             builder_dirs[target_id] = b_dir
             if b_retry["returncode"] != 0:
+                stopped = "retry_failed"
+                break
+            if not b_retry["applied_files"] or _applied_state(ws, b_retry["applied_files"]) == before:
+                stopped = "no_progress"
                 break
 
             c_retry = _spawn_one_agent(
@@ -591,11 +652,21 @@ def _execute_plan(
                 attempt=attempt,
             )
 
+        if stopped:
+            _record_run_event(
+                audit_log_path,
+                trace_id,
+                "retry_stopped",
+                builder=target_id,
+                critic=ag["id"],
+                reason=stopped,
+            )
         gates.append(
             {
                 "builder": target_id,
                 "critic": ag["id"],
                 "attempts": attempt + 1,
+                "retry_stopped": stopped,
                 "passed": g_res["passed"],
                 "detail": g_res,
             }
@@ -617,6 +688,8 @@ def _execute_plan(
         "ledger": str(rdir / "ledger.jsonl"),
         "executions": executions,
         "gates": gates,
+        "review_checks": review_checks,
+        "plan_sha256": getattr(isolation, "plan_sha", None),
     }
     (rdir / "run_summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"

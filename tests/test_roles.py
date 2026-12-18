@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from agent_foundry import candidate, cli, providers
 from agent_foundry.planner import configured_backends
+from agent_foundry.roles import ADAPTERS, pair
 from agent_foundry.routing import decide
 from agent_foundry.runtime import StopRun, load_settings
 from agent_foundry.tasks import run_task
@@ -23,6 +24,15 @@ def invoke(*args):
 
 
 class ToolChoice(unittest.TestCase):
+    def test_binding_is_reversible_and_never_depends_on_catalog_order(self):
+        self.assertEqual(pair({}), ("primary", "peer"))
+        for key in ADAPTERS:
+            selected, peer = pair({"primary": key}, required=True)
+            self.assertNotEqual(selected, peer)
+            self.assertEqual(pair({"primary": peer}, required=True), (peer, selected))
+        with self.assertRaises(StopRun):
+            pair({"primary": "missing-tool"}, required=True)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

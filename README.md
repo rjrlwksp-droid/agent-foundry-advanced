@@ -16,7 +16,7 @@ An order form defaults to 1 item. The server accepts up to 4. One agent raises t
 
 Git can merge both edits cleanly. A customer who accepts the default now gets an error at checkout. To catch this, your project needs a test for `default quantity ≤ order limit`.
 
-For a scoped code change, each worker edits a separate copy. Foundry brings the changes together for review and runs your required checks. **If a check fails, Foundry withholds the patch.** If they all pass, you get a patch and a record of the checks. You decide whether to apply it.
+For a scoped code change, each worker edits a separate copy. Foundry tests the combined changes, gives reviewers the results and repeats the tests before export. **If a check fails, Foundry withholds the patch.** If they all pass, you get a patch and a record of the checks. You decide whether to apply it.
 
 ## Preview a task
 
@@ -30,6 +30,14 @@ afa route "[review] Find cases where the default order quantity exceeds the orde
 ```
 
 Look for `primary` and `peer` under `workers`. One role analyzes the request and the other looks for counterexamples independently. `afa route` shows the plan without sending the request to a service or modifying project files.
+
+## Check a plan offline
+
+```sh
+afa audit . --plan examples/parallel_refactor_plan.json
+```
+
+This reads the project locally. It shows which Python modules the tests import and scores the plan's design separately from evidence of successful runs. Find a missing limit? [Preview a repair](docs/health.md) and save only the changes you approve to a new file.
 
 ## Choosing a mode
 
@@ -46,4 +54,4 @@ For a live `afa run`, choose a tool with `--primary` or load a personal configur
 
 In solo mode, `--write` lets the tool edit your workspace directly. To **test combined changes before exporting a patch**, follow the [scoped code workflow](docs/commands.md#scoped-code-candidates). It requires a plan, a verification policy, Git and `llm-assemble`.
 
-[Connect tools](docs/commands.md) · [Design and verification](DESIGN.md) · [Quota and widgets](docs/quota.md) · [Testing](docs/testing.md)
+[Connect tools](docs/commands.md) · [Host plugins](docs/plugins.md) · [Design and verification](DESIGN.md) · [Quota and widgets](docs/quota.md) · [Testing](docs/testing.md)

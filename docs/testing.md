@@ -30,11 +30,18 @@ ASSEMBLE_FOR_TEST="$PWD/../llm-assemble/scripts/assemble.py" python3 -B -X utf8 
 | Artifacts | PNG structure, checksums, duplicate detection, safe paths | Generated test PNGs |
 | Quota | Account-bound estimates, duplicate detection, gaps, expiration, response shapes, local HTTP server and a real stdio subprocess | Simulated account and provider data |
 | Code | Temporary Git repositories, separate copies, concurrent writers, reversed builder and reviewer roles, model mismatch checks, serialized integration, verified bytes and branch state, patch creation and replay checks | Builder and critic answers |
+| Project health | Static import links, bilingual role signals, no home scan, private JSON, aggregate HTML, explicit approvals, stale reports, matching receipts, duplicate traces | Project fixtures and checked runs with simulated workers |
+| Review evidence | Optional source preflight, required checks before and after review, failure stops, missing programs and modified evidence | Provider responses |
+| Plugins | Four manifest structures, common version and skill, credit and tool-neutral introductions | Host loaders require separate validation |
 | Optional bridge | Actual `assemble.py gate --require-observed-coverage` on synthetic reports | Provider invocation and observed-file fixtures |
 
 To exercise the application interface without any login, start `afa quota --demo --serve`. Inspect both URLs at phone and desktop widths, toggle the language and confirm each view displays four labeled examples. Use `afa quota --demo --widget` on a graphical desktop with Tk.
 
 For a live capability check, `afa doctor` reads installed CLI versions, features and the AGY model catalog. `afa quota` requests usage for the configured logins. Both can contact the providers. Neither starts a model turn. Live image generation and a real independent model review require separate, authorized inputs. Passing the offline suite does not prove the availability, cost or quality of those services.
+
+## Local diagnostics
+
+Run [the repair example](health.md#try-one-approved-change) with fresh output paths. Verify that the old plan is byte-for-byte unchanged and the revision differs only at the approved field. Open the HTML overview with the network disabled. It should contain no role IDs, paths, test output or project prompts. See [host validation](plugins.md) before enabling any plugin.
 
 ## Distribution check
 
